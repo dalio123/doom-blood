@@ -7,6 +7,7 @@ priv fn map_lump(g: Game, base: i32, which: i32, size: i32) -> (i32, i32) {
     (l.pos, l.size / size)
 }
 
+/// Name of a map's lump, such as `E1M1` or `MAP01`.
 pub fn map_name(mode: i32, episode: i32, map: i32) -> str {
     if mode != MODE_COMMERCIAL { "E${episode}M$map" } else if map < 10 { "MAP0$map" } else { "MAP$map" }
 }

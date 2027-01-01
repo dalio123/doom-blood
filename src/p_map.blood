@@ -6,6 +6,7 @@ priv const TRAV_AIM: i32 = 1
 priv const TRAV_SHOOT: i32 = 2
 priv const TRAV_USE: i32 = 3
 
+/// Side of a line a point is on: 0 front, 1 back.
 @overflow(wrap)
 pub fn point_on_line_side(g: Game, x: i32, y: i32, l: i32) -> i32 {
     let ld = g.lines[ix(l)]
@@ -67,6 +68,7 @@ priv fn intercept_vector(v2: DivLine, v1: DivLine) -> i32 {
     fixed_div(num, den)
 }
 
+/// Work out the gap between the two sides of a line, into `opentop`, `openbottom`, `openrange` and `lowfloor`.
 @overflow(wrap)
 pub fn line_opening(mut g: Game, l: i32) {
     let ld = g.lines[ix(l)]
@@ -84,6 +86,7 @@ pub fn line_opening(mut g: Game, l: i32) {
     g.openrange = g.opentop - g.openbottom
 }
 
+/// Take an object out of its sector's and block's lists. Do this before moving it.
 @overflow(wrap)
 pub fn unset_thing_position(mut g: Game, mo: i32) {
     let m = g.mobjs[ix(mo)]
@@ -110,6 +113,7 @@ pub fn unset_thing_position(mut g: Game, mo: i32) {
     }
 }
 
+/// Put an object into the lists for where it now is.
 @overflow(wrap)
 pub fn set_thing_position(mut g: Game, mo: i32) {
     let i = ix(mo)
@@ -139,6 +143,7 @@ pub fn set_thing_position(mut g: Game, mo: i32) {
     }
 }
 
+/// The subsector a point is in.
 @overflow(wrap)
 pub fn point_in_subsector(g: Game, x: i32, y: i32) -> i32 {
     let n = g.nodes.len().to_i32() - 1
@@ -149,6 +154,7 @@ pub fn point_in_subsector(g: Game, x: i32, y: i32) -> i32 {
     n & 0x7fff
 }
 
+/// Side of a BSP node a point is on: 0 front, 1 back.
 pub fn point_on_side(g: Game, x: i32, y: i32, n: i32) -> i32 {
     let i = ix(n)
     b2i(behind_line(x, y, g.nodes[i].x, g.nodes[i].y, g.nodes[i].dx, g.nodes[i].dy))
@@ -345,6 +351,7 @@ priv fn stomp_thing(mut g: Game, mo: i32) -> bool {
     true
 }
 
+/// Move an object straight to a place, killing what is there. False when it can't.
 @overflow(wrap)
 pub fn teleport_move(mut g: Game, mo: i32, x: i32, y: i32) -> bool {
     begin_check(mut g, mo, x, y)
@@ -447,6 +454,7 @@ priv fn check_thing(mut g: Game, mo: i32) -> bool {
     (t.flags & MF_SOLID) == 0
 }
 
+/// Whether an object fits at a place. Leaves the floor, ceiling and lines it found in the `tm` fields.
 @overflow(wrap)
 pub fn check_position(mut g: Game, mo: i32, x: i32, y: i32) -> bool {
     begin_check(mut g, mo, x, y)
@@ -494,6 +502,7 @@ pub fn check_position(mut g: Game, mo: i32, x: i32, y: i32) -> bool {
     true
 }
 
+/// Move an object if it fits, and trigger the special lines it crosses. False when it is blocked.
 @overflow(wrap)
 pub fn try_move(mut g: Game, mo: i32, x: i32, y: i32) -> bool {
     g.floatok = false
@@ -586,6 +595,7 @@ priv fn stair_step(mut g: Game, mo: i32) {
     }
 }
 
+/// Move a player along the wall it ran into.
 @overflow(wrap)
 pub fn slide_move(mut g: Game, mo: i32) {
     g.slidemo = mo
@@ -701,6 +711,7 @@ priv fn shoot_traverse(mut g: Game, it: Intercept) -> bool {
     false
 }
 
+/// Find a target in a direction. Returns the slope to it and sets `linetarget`, which is -1 when there is none.
 @overflow(wrap)
 pub fn aim_line_attack(mut g: Game, mo: i32, angle: u32, distance: i32) -> i32 {
     let m = g.mobjs[ix(mo)]
@@ -716,6 +727,7 @@ pub fn aim_line_attack(mut g: Game, mo: i32, angle: u32, distance: i32) -> i32 {
     if g.linetarget >= 0 { g.aimslope } else { 0 }
 }
 
+/// Fire a bullet or a punch along a slope.
 @overflow(wrap)
 pub fn line_attack(mut g: Game, mo: i32, angle: u32, distance: i32, slope: i32, damage: i32) {
     let m = g.mobjs[ix(mo)]
@@ -744,6 +756,7 @@ priv fn use_traverse(mut g: Game, it: Intercept) -> bool {
     false
 }
 
+/// Use the door or switch in front of a player.
 @overflow(wrap)
 pub fn use_lines(mut g: Game, mo: i32) {
     let m = g.mobjs[ix(mo)]
@@ -762,6 +775,7 @@ priv fn radius_thing(mut g: Game, mo: i32, spot: i32, source: i32, damage: i32) 
     if check_sight(mut g, mo, spot) { damage_mobj(mut g, mo, spot, source, damage - dist) }
 }
 
+/// Damage everything near an explosion at `spot`, caused by `source`.
 @overflow(wrap)
 pub fn radius_attack(mut g: Game, spot: i32, source: i32, damage: i32) {
     let s = g.mobjs[ix(spot)]
@@ -925,6 +939,7 @@ priv fn cross_bsp_node(mut g: Game, n: i32) -> bool {
     cross_bsp_node(mut g, if side == 0 { nd.child1 } else { nd.child0 })
 }
 
+/// Whether `t1` can see `t2`.
 @overflow(wrap)
 pub fn check_sight(mut g: Game, t1: i32, t2: i32) -> bool {
     let a = g.mobjs[ix(t1)]

@@ -29,6 +29,7 @@ priv const ANIMS: [WiAnim; 25] = [
 /// First animation of each episode in `ANIMS`, and the end.
 priv const ANIMSTART: [i32; 4] = [0, 10, 19, 25]
 
+/// The statistics on show between levels, and how far they have counted.
 pub struct Intermission {
     next: i32 = 0
     last: i32 = 0
@@ -48,6 +49,7 @@ pub struct Intermission {
     nexttic: [i32; 10]
 }
 
+/// An intermission before any level.
 pub fn wi_new() -> Intermission { Intermission { goal: [0; 5], count: [0; 5], ctr: [-1; 10], nexttic: [0; 10] } }
 
 priv fn animated(g: Game) -> bool { g.gamemode != MODE_COMMERCIAL && g.wi.epsd < 3 }
@@ -149,6 +151,7 @@ priv fn update_stats(mut g: Game) {
     }
 }
 
+/// Count the statistics up by one tic. Fire or use hurries it.
 pub fn wi_ticker(mut g: Game) {
     g.wi.bcnt += 1
     if g.wi.bcnt == 1 { change_music(mut g, if g.gamemode == MODE_COMMERCIAL { MUS_DM2INT } else { MUS_INTER }, true) }
@@ -268,6 +271,7 @@ priv fn draw_stats(mut g: Game) {
     }
 }
 
+/// Draw the map or background, and the statistics.
 pub fn wi_drawer(mut g: Game) {
     draw_patch(mut g, 0, 0, if g.gamemode == MODE_COMMERCIAL || g.wi.epsd > 2 { "INTERPIC" } else { "WIMAP${g.wi.epsd}" })
     if animated(g) {

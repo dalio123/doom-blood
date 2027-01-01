@@ -1,6 +1,7 @@
 /// Heads-up messages and the level name on the automap (hu_stuff).
 namespace doom
 
+/// The font, and the message at the top of the screen.
 pub struct Hud {
     font: Vec<i32> = []
     line: str = ""
@@ -10,15 +11,18 @@ pub struct Hud {
     force: bool = false
 }
 
+/// Find the font in the WAD.
 pub fn hud_init(mut g: Game) {
     for c in 33..96i32 { g.hud.font.push(check_num(g.wad, "STCFN0$c")) }
 }
 
+/// Clear the message at the start of a level.
 pub fn hu_start(mut g: Game) {
     g.hud.counter = 0
     g.hud.force = false
 }
 
+/// Take up a new message, or count down the one on show.
 pub fn hu_ticker(mut g: Game) {
     if g.hud.counter > 0 { g.hud.counter -= 1 }
     if (g.hud.show || g.hud.force) && g.message != "" {
@@ -29,6 +33,7 @@ pub fn hu_ticker(mut g: Game) {
     }
 }
 
+/// Name of the current level.
 pub fn level_title(g: Game) -> str {
     let map = ix(g.gamemap - 1)
     if g.gamemode != MODE_COMMERCIAL { return MAPNAMES1[ix((g.gameepisode - 1) * 9) + map] }
@@ -40,6 +45,7 @@ pub fn level_title(g: Game) -> str {
     }
 }
 
+/// Draw the message, and the level name on the automap.
 pub fn hu_drawer(mut g: Game) {
     if g.hud.counter > 0 { draw_text(mut g, 0, 0, g.hud.line.clone()) }
     if g.automapactive {

@@ -199,16 +199,19 @@ pub fn game_new(files: Vec<Vec<u8>>) -> Game fails { BadWad } {
 
 // Level changes.
 
+/// Finish the level through the normal exit.
 pub fn exit_level(mut g: Game) {
     g.secretexit = false
     g.gameaction = GA_COMPLETED
 }
 
+/// Finish the level through the secret exit. Without MAP31 in the WAD, it acts as the normal one.
 pub fn secret_exit_level(mut g: Game) {
     g.secretexit = !(g.gamemode == MODE_COMMERCIAL && check_num(g.wad, "MAP31") < 0)
     g.gameaction = GA_COMPLETED
 }
 
+/// Give a player the starting health and weapons. Keeps frags and the level's counts.
 pub fn player_reborn(mut g: Game, p: i32) {
     let i = ix(p)
     let old = g.players[i]
@@ -257,6 +260,7 @@ priv fn check_spot(mut g: Game, p: i32, mt: MapThing) -> bool {
     true
 }
 
+/// Put a player at a random free deathmatch start.
 pub fn deathmatch_spawn(mut g: Game, p: i32) {
     let count = g.dmstarts.len().to_i32()
     if count > 0 {
@@ -296,6 +300,7 @@ priv fn sky_name(g: Game) -> str {
     if g.gamemode == MODE_COMMERCIAL { if g.gamemap < 12 { "SKY1" } else if g.gamemap < 21 { "SKY2" } else { "SKY3" } } else { "SKY${g.gameepisode}" }
 }
 
+/// Load the current map and start playing it.
 pub fn do_load_level(mut g: Game) {
     g.skyflatnum = flat_num(g.wad, name_of("F_SKY1"))
     g.skytexture = texture_num(g.wad, name_of(sky_name(g)))
@@ -317,6 +322,7 @@ pub fn do_load_level(mut g: Game) {
     g.paused = false
 }
 
+/// Start a new game now. Values out of range move to the nearest one the WAD has.
 pub fn init_new(mut g: Game, skill0: i32, episode0: i32, map0: i32) {
     if g.paused {
         g.paused = false
@@ -369,6 +375,7 @@ priv fn single_player(mut g: Game) {
     g.consoleplayer = 0
 }
 
+/// Start a new game on the next tic.
 pub fn deferred_new(mut g: Game, skill: i32, episode: i32, map: i32) {
     g.d_skill = skill
     g.d_episode = episode
@@ -425,6 +432,7 @@ pub fn world_done(mut g: Game) {
 
 // Demos.
 
+/// Play a demo lump on the next tic.
 pub fn play_demo(mut g: Game, name: str) {
     g.demoname = name.clone()
     g.gameaction = GA_PLAYDEMO
@@ -478,6 +486,7 @@ priv fn read_demo_cmd(mut g: Game, p: u64) {
     g.demo_p = q + 4
 }
 
+/// Go back to the title screen and its demos.
 pub fn start_title(mut g: Game) {
     g.gameaction = GA_NOTHING
     g.demosequence = -1
@@ -608,6 +617,7 @@ pub fn trace_tic(g: Game, n: i32) -> str {
     "$n e${g.gameepisode}m${g.gamemap} t${g.leveltime} rnd${g.prndindex} n$c mobj${hex8(h)} sec${hex8(hs)} x${m.x} y${m.y} z${m.z} hp${p.health} ar${p.armorpoints} w${p.readyweapon} a${p.ammo[0]},${p.ammo[1]},${p.ammo[2]},${p.ammo[3]} k${p.killcount}"
 }
 
+/// Eight hexadecimal digits.
 pub fn hex8(v: u32) -> str {
     let digits: str = "0123456789abcdef"
     let s = ""

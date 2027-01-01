@@ -1,6 +1,7 @@
 /// Input handling and drawing a whole frame (d_main, and the input half of g_game).
 namespace doom
 
+/// Keys and mouse movement waiting for the next tic, and the control settings.
 pub struct Input {
     keys: [bool; 256]
     turnheld: i32 = 0
@@ -13,8 +14,10 @@ pub struct Input {
     alwaysrun: bool = false
 }
 
+/// No keys held.
 pub fn input_new() -> Input { Input { keys: [false; 256] } }
 
+/// Let go of every key and mouse button.
 pub fn input_clear(mut g: Game) {
     g.input.keys = [false; 256]
     g.input.mousex = 0

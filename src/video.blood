@@ -8,11 +8,13 @@ priv fn patch_pos(g: Game, lump: i32) -> i32 {
     if l.size < 12 { -1 } else { l.pos }
 }
 
+/// Width of a picture, or 0 when it is missing.
 pub fn patch_width(g: Game, lump: i32) -> i32 {
     let p = patch_pos(g, lump)
     if p < 0 { 0 } else { rd16(g.wad.pool, p) }
 }
 
+/// Height of a picture, or 0 when it is missing.
 pub fn patch_height(g: Game, lump: i32) -> i32 {
     let p = patch_pos(g, lump)
     if p < 0 { 0 } else { rd16(g.wad.pool, p + 2) }
@@ -33,6 +35,7 @@ priv fn draw_patch_col(mut g: Game, x: i32, y: i32, col0: i32) {
     }
 }
 
+/// Draw a picture by lump number, and mirrored with `flip`.
 pub fn draw_lump(mut g: Game, x: i32, y: i32, lump: i32, flip: bool) {
     let p = patch_pos(g, lump)
     if p < 0 { return }
@@ -68,6 +71,7 @@ priv fn glyph(g: Game, c0: u8) -> i32 {
     if c < 33 || c > 95 { -1 } else { g.hud.font[ix(c - 33)] }
 }
 
+/// Width of a line of text in pixels.
 pub fn text_width(g: Game, s: str) -> i32 {
     let w: i32 = 0
     for i in 0..s.len() {
@@ -98,6 +102,7 @@ pub fn draw_text_part(mut g: Game, x: i32, y: i32, s: str, spacing: i32, limit: 
     }
 }
 
+/// Draw text. A new line starts 12 pixels lower.
 pub fn draw_text(mut g: Game, x: i32, y: i32, s: str) { draw_text_part(mut g, x, y, s, 12, 100000) }
 
 // The melt between screens.

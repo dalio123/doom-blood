@@ -1,6 +1,7 @@
 /// The status bar, palette flashes and cheat codes (st_stuff, st_lib, m_cheat).
 namespace doom
 
+/// What the face and the cheat codes remember between tics.
 pub struct StatusBar {
     oldhealth: i32 = -1
     oldweapons: [i32; 9]
@@ -15,8 +16,10 @@ pub struct StatusBar {
     typed: str = "                    "
 }
 
+/// A status bar before any level.
 pub fn st_new() -> StatusBar { StatusBar { oldweapons: [0; 9] } }
 
+/// Reset the face at the start of a level.
 pub fn st_start(mut g: Game) {
     g.st.faceindex = 0
     g.st.oldhealth = -1
@@ -88,6 +91,7 @@ priv fn update_face(mut g: Game) {
     g.st.facecount -= 1
 }
 
+/// Choose the face once a tic.
 pub fn st_ticker(mut g: Game) {
     g.st.random = m_random(mut g)
     update_face(mut g)
@@ -140,6 +144,7 @@ priv fn face_name(i: i32) -> str {
     }
 }
 
+/// Draw the status bar.
 pub fn st_drawer(mut g: Game) {
     let p = g.players[ix(g.consoleplayer)]
     draw_patch(mut g, 0, 168, "STBAR")

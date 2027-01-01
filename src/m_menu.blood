@@ -49,6 +49,7 @@ priv const QUIT2: [str; 7] = ["you want to quit?\nthen, thou hast lost an eighth
 priv const QUITSOUNDS1: [i32; 8] = [SFX_PLDETH, SFX_DMPAIN, SFX_POPAIN, SFX_SLOP, SFX_TELEPT, SFX_POSIT1, SFX_POSIT3, SFX_SGTATK]
 priv const QUITSOUNDS2: [i32; 8] = [SFX_VILACT, SFX_GETPOW, SFX_BOSCUB, SFX_SLOP, SFX_SKESWG, SFX_KNTDTH, SFX_BSPACT, SFX_SGTATK]
 
+/// The open menu page, its cursor, the save names and any message box.
 pub struct Menu {
     current: i32 = 0
     item: i32 = 0
@@ -68,6 +69,7 @@ pub struct Menu {
     wasactive: bool = false
 }
 
+/// Menus with the cursor at its usual places.
 pub fn menu_new() -> Menu {
     Menu { laston: [0, 0, 2, 0, 0, 0, 0, 0, 0], slots: ["", "", "", "", "", ""] }
 }
@@ -421,6 +423,7 @@ pub fn menu_key(mut g: Game, key: i32) -> bool {
     true
 }
 
+/// Blink the skull.
 pub fn menu_ticker(mut g: Game) {
     g.menu.skulltics -= 1
     if g.menu.skulltics <= 0 {
@@ -493,6 +496,7 @@ priv fn draw_message(mut g: Game) {
     }
 }
 
+/// Draw the message box or the open menu.
 pub fn menu_drawer(mut g: Game) {
     if g.menu.message != "" { draw_message(mut g); return }
     if !g.menuactive { return }

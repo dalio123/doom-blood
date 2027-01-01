@@ -370,6 +370,7 @@ priv fn finish_sounds(mut g: Game, mut p: Platform) needs { Win } {
     }
 }
 
+/// Run the game in a window until the player quits.
 pub fn run_windows(args: Vec<str>) needs { Win, std.sys.Fs } {
     let _ = Win.dpi_aware()
     let _ = Win.time_begin(1)

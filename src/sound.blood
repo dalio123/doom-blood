@@ -24,6 +24,7 @@ priv struct Channel {
     right: i32 = 0
 }
 
+/// The sound channels, and what the mixer keeps between calls.
 pub struct Sound {
     /// Volume from the menu, 0 to 15.
     volume: i32 = 8
@@ -33,8 +34,10 @@ pub struct Sound {
     fmat: u64 = 0
 }
 
+/// Silent channels.
 pub fn sound_new() -> Sound { Sound { chans: [Channel {}; 8] } }
 
+/// Get the music player ready.
 pub fn s_init(mut g: Game) { music_init(mut g) }
 
 /// Start a level: silence everything and start its music.
@@ -130,11 +133,15 @@ priv fn start_sound(mut g: Game, origin: i32, sfx: i32) {
     set_channel(mut g, c, volume, sep)
 }
 
+/// Play a sound at an object.
 pub fn sound_mobj(mut g: Game, mo: i32, sfx: i32) { start_sound(mut g, mo + 1, sfx) }
+/// Play a sound at the middle of a sector.
 pub fn sound_sector(mut g: Game, sec: i32, sfx: i32) { start_sound(mut g, -sec - 1, sfx) }
 /// Play a sound at the centre of the map.
 pub fn sound_nowhere(mut g: Game, sfx: i32) { start_sound(mut g, NOWHERE, sfx) }
+/// Play a sound at full volume wherever the player is.
 pub fn sound_global(mut g: Game, sfx: i32) { start_sound(mut g, 0, sfx) }
+/// Stop the sound an object is making.
 pub fn stop_sound(mut g: Game, mo: i32) { stop_origin(mut g, mo + 1) }
 
 /// Move playing sounds along with what makes them. Call this once a tic.

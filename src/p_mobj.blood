@@ -1,6 +1,7 @@
 /// Thinkers, map object movement and spawning (p_tick, p_mobj).
 namespace doom
 
+/// Add a thinker to the end of the list. Returns its index.
 pub fn add_thinker(mut g: Game, func: i32, data: i32) -> i32 {
     let id = g.thinkers.len().to_i32()
     let last = g.thinkers[0].prev
@@ -10,6 +11,7 @@ pub fn add_thinker(mut g: Game, func: i32, data: i32) -> i32 {
     id
 }
 
+/// Mark a thinker for removal. It leaves the list on its next turn.
 pub fn remove_thinker(mut g: Game, th: i32) { g.thinkers[ix(th)].func = TH_REMOVED }
 
 priv fn run_thinkers(mut g: Game) {
@@ -36,6 +38,7 @@ priv fn run_thinkers(mut g: Game) {
     }
 }
 
+/// Advance the level by one tic.
 pub fn p_ticker(mut g: Game) {
     if g.paused { return }
     if !g.netgame && g.menuactive && !g.demoplayback && g.players[ix(g.consoleplayer)].viewz != 1 { return }
@@ -48,9 +51,11 @@ pub fn p_ticker(mut g: Game) {
     g.leveltime += 1
 }
 
+/// Whether an object is gone from the level.
 @inline
 pub fn mobj_removed(g: Game, mo: i32) -> bool { g.thinkers[ix(g.mobjs[ix(mo)].th)].func == TH_REMOVED }
 
+/// Take away an object's speed.
 pub fn stop_mobj(mut g: Game, mo: i32) {
     let i = ix(mo)
     g.mobjs[i].momx = 0
@@ -86,6 +91,7 @@ pub fn jitter_tics(mut g: Game, mo: i32, mask: i32) {
     g.mobjs[ix(mo)].tics = if t < 1 { 1 } else { t }
 }
 
+/// Turn a missile into its explosion.
 pub fn explode_missile(mut g: Game, mo: i32) {
     stop_mobj(mut g, mo)
     let inf = g.info[ix(g.mobjs[ix(mo)].kind)]
@@ -270,6 +276,7 @@ priv fn mobj_thinker(mut g: Game, mo: i32) {
     nightmare_respawn(mut g, mo)
 }
 
+/// Create an object. `z` can be `ONFLOORZ` or `ONCEILINGZ`. Returns its index.
 pub fn spawn_mobj(mut g: Game, x: i32, y: i32, z: i32, kind: i32) -> i32 {
     let inf = g.info[ix(kind)]
     let st = g.states[ix(inf.spawnstate)]
@@ -300,6 +307,7 @@ pub fn spawn_mobj(mut g: Game, x: i32, y: i32, z: i32, kind: i32) -> i32 {
     mo
 }
 
+/// Take an object out of the level. Items are queued to come back, for deathmatch rules.
 pub fn remove_mobj(mut g: Game, mo: i32) {
     let m = g.mobjs[ix(mo)]
     if (m.flags & MF_SPECIAL) != 0 && (m.flags & MF_DROPPED) == 0 && m.kind != MT_INV && m.kind != MT_INS {
@@ -340,6 +348,7 @@ priv fn respawn_specials(mut g: Game) {
     g.iquetail = (g.iquetail + 1) & 127
 }
 
+/// Put a player into the level at a start point.
 @overflow(wrap)
 pub fn spawn_player(mut g: Game, mt: MapThing) {
     let pn = mt.kind - 1
@@ -369,6 +378,7 @@ pub fn spawn_player(mut g: Game, mt: MapThing) {
     }
 }
 
+/// Create what a level's thing describes, if it belongs in this game.
 @overflow(wrap)
 pub fn spawn_map_thing(mut g: Game, mt: MapThing) {
     if mt.kind == 11 {
@@ -403,6 +413,7 @@ pub fn spawn_map_thing(mut g: Game, mt: MapThing) {
     if (mt.options & 8) != 0 { g.mobjs[k].flags |= MF_AMBUSH }
 }
 
+/// Smoke where a bullet hits a wall.
 @overflow(wrap)
 pub fn spawn_puff(mut g: Game, x: i32, y: i32, z0: i32) {
     let z = z0 + (p_subrandom(mut g) << 10)
@@ -412,6 +423,7 @@ pub fn spawn_puff(mut g: Game, x: i32, y: i32, z0: i32) {
     if g.attackrange == MELEERANGE { let _ = set_mobj_state(mut g, th, S_PUFF3) }
 }
 
+/// Blood where a shot hits. Less damage makes a smaller splash.
 @overflow(wrap)
 pub fn spawn_blood(mut g: Game, x: i32, y: i32, z0: i32, damage: i32) {
     let z = z0 + (p_subrandom(mut g) << 10)
@@ -434,6 +446,7 @@ priv fn check_missile_spawn(mut g: Game, th: i32) {
     if !try_move(mut g, th, x, y) { explode_missile(mut g, th) }
 }
 
+/// Fire a monster's missile from one object at another. Returns its index.
 @overflow(wrap)
 pub fn spawn_missile(mut g: Game, source: i32, dest: i32, kind: i32) -> i32 {
     let s = g.mobjs[ix(source)]
@@ -454,6 +467,7 @@ pub fn spawn_missile(mut g: Game, source: i32, dest: i32, kind: i32) -> i32 {
     th
 }
 
+/// Fire a player's missile, aimed up or down at a target if there is one.
 @overflow(wrap)
 pub fn spawn_player_missile(mut g: Game, source: i32, kind: i32) {
     let s = g.mobjs[ix(source)]

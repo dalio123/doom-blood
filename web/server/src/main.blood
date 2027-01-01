@@ -41,6 +41,7 @@ priv fn file(req: http.Request, path: str, kind: str) -> http.Response needs { s
     if answer.status == 200 || answer.status == 206 { answer.with_content_type(kind) } else { answer }
 }
 
+/// Check the command line, then serve until stopped.
 pub fn main() -> u8 fails { http.RouteConflict } {
     provide { std.sys.Host } {
         let a = std.os.args()

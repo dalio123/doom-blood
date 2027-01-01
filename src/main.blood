@@ -1,6 +1,7 @@
 /// Doom: program entry.
 namespace doom
 
+/// Run the test mode named on the command line. Otherwise play, which only Windows can do from here.
 pub fn main() fails { BadWad, std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.Host } {
         let a = std.os.args()

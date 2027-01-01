@@ -44,6 +44,7 @@ priv struct Operator {
 @derive(Copy)
 priv struct FmChannel { fnum: i32 = 0, block: i32 = 0, ksv: i32 = 0, fb: i32 = 0, additive: bool = false }
 
+/// The chip: 18 operators in 9 channels, and the timers they share.
 pub struct Opl {
     ops: [Operator; 18]
     chans: [FmChannel; 9]
@@ -57,6 +58,7 @@ pub struct Opl {
     split: i32 = 0
 }
 
+/// A chip that has just been reset.
 pub fn opl_new() -> Opl { Opl { ops: [Operator {}; 18], chans: [FmChannel {}; 9] } }
 
 /// Write one chip register.

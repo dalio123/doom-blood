@@ -47,12 +47,12 @@ rows = re.findall(r"\{\s*(\w+)\s*,\s*(\d+)\s*,\s*(-?\d+)\s*,\s*\{\s*(\w+)\s*\}\s
 assert len(rows) == env["NUMSTATES"], len(rows)
 acts = sorted({r[3] for r in rows if r[3] != "NULL"}); o += "pub const ACT_NONE: i32 = 0\n"
 for n, a in enumerate(acts): env["#" + a] = n + 1; o += f"pub const {a.upper()}: i32 = {n+1}\n"
-o += "\n@derive(Copy)\npub struct StateDef { sprite: i32, frame: i32, tics: i32, action: i32, next: i32, misc1: i32, misc2: i32 }\n\n"
+o += "\n/// A step of an animation: its picture, how long it lasts, what it does and what comes next.\n@derive(Copy)\npub struct StateDef { sprite: i32, frame: i32, tics: i32, action: i32, next: i32, misc1: i32, misc2: i32 }\n\n"
 o += array("STATES", "StateDef", ["StateDef { sprite: %d, frame: %s, tics: %s, action: %d, next: %d, misc1: %s, misc2: %s }" % (env[r[0]], r[1], r[2], env.get("#"+r[3], 0), env[r[4]], r[5], r[6]) for r in rows], 1)
 names = re.findall(r'"(\w{4})"', body(c, "sprnames[NUMSPRITES]")); assert len(names) == env["NUMSPRITES"], len(names)
 o += array("SPRNAMES", "str", [f'"{n}"' for n in names])
 F = "doomednum spawnstate spawnhealth seestate seesound reactiontime attacksound painstate painchance painsound meleestate missilestate deathstate xdeathstate deathsound speed radius height mass damage activesound flags raisestate".split()
-o += "@derive(Copy)\npub struct MobjInfo {\n" + "".join(f"    {f}: i32,\n" for f in F) + "}\n\n"
+o += "/// What all objects of one type have in common.\n@derive(Copy)\npub struct MobjInfo {\n" + "".join(f"    {f}: i32,\n" for f in F) + "}\n\n"
 mi = re.findall(r"\{([^{}]*)\}", body(c, "mobjinfo_t mobjinfo[NUMMOBJTYPES]")); assert len(mi) == env["NUMMOBJTYPES"], len(mi)
 vals = []
 for m in mi:
@@ -63,7 +63,7 @@ s = nocom(read("sounds.c"))
 mus = re.findall(r'"(\w+)"', body(s, "S_music[]")); o += array("MUSNAMES", "str", ['""'] + [f'"{m}"' for m in mus])
 sf = re.findall(r'\{\s*"(\w+)"\s*,\s*(\w+)\s*,\s*(\d+)\s*,\s*([^,]+),\s*(-?\d+)\s*,\s*(-?\d+)', body(s, "S_sfx[]"))
 assert len(sf) == env["NUMSFX"], len(sf)
-o += "@derive(Copy)\npub struct SfxInfo { priority: i32, link: i32, pitch: i32, volume: i32 }\n\n"
+o += "/// How important a sound is, and the sound it borrows, if any.\n@derive(Copy)\npub struct SfxInfo { priority: i32, link: i32, pitch: i32, volume: i32 }\n\n"
 o += array("SFXNAMES", "str", [f'"{x[0]}"' for x in sf])
 def link(x): m = re.search(r"sfx_\w+", x); return env[m[0]] if m else 0
 o += array("SFXINFO", "SfxInfo", ["SfxInfo { priority: %s, link: %d, pitch: %s, volume: %s }" % (x[2], link(x[3]), x[4], x[5]) for x in sf], 2)

@@ -143,6 +143,7 @@ priv fn recursive_sound(mut g: Game, sec: i32, blocks: i32, target: i32) {
     }
 }
 
+/// Wake the monsters that can hear a noise at `emitter`, and point them at `target`.
 pub fn noise_alert(mut g: Game, target: i32, emitter: i32) {
     g.validcount += 1
     let s = g.subsectors[ix(g.mobjs[ix(emitter)].subsector)].sector

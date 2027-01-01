@@ -112,11 +112,13 @@ pub fn run_files(mut g: Game, dir: str) needs { std.sys.Fs } {
     }
 }
 
+/// Read `doom.cfg`. Settings that are missing or damaged get their defaults.
 pub fn read_config(dir: str) -> Config needs { std.sys.Fs } {
     let b = std.sys.Fs.read(in_dir(dir, "doom.cfg")) ?? []
     std.json.decode<Config>(std.bytes.to_str(b) ?? "") ?? Config {}
 }
 
+/// Write `doom.cfg`. A folder that can't be written to is ignored.
 pub fn write_config(dir: str, c: Config) needs { std.sys.Fs } {
     std.sys.Fs.write(in_dir(dir, "doom.cfg"), std.bytes.of_str("${std.json.encode(c)}\n")) ?? ()
 }

@@ -171,33 +171,43 @@ pub fn web_sound(h: u64, mut out: [u8], samples: i32) {
 
 // The names the page calls.
 
+/// Exports `web_start`.
 @export("doom_start")
 pub fn doom_start(wad: [u8], settings: [u8]) -> u64 { web_start(wad, settings) }
 
+/// Exports `web_put_save`.
 @export("doom_put_save")
 pub fn doom_put_save(h: u64, slot: u32, data: [u8]) { web_put_save(h, slot, data) }
 
+/// Exports `web_changed_saves`.
 @export("doom_changed_saves")
 pub fn doom_changed_saves(h: u64) -> u32 { web_changed_saves(h) }
 
+/// Exports `web_get_save`.
 @export("doom_get_save")
 pub fn doom_get_save(h: u64, slot: u32, mut out: [u8]) -> u32 { web_get_save(h, slot, mut out) }
 
+/// Exports `web_get_settings`.
 @export("doom_get_settings")
 pub fn doom_get_settings(h: u64, mut out: [u8]) -> u32 { web_get_settings(h, mut out) }
 
+/// Exports `web_key`.
 @export("doom_key")
 pub fn doom_key(h: u64, key: i32, down: u32) { web_key(h, key, down) }
 
+/// Exports `web_release`.
 @export("doom_release")
 pub fn doom_release(h: u64) { web_release(h) }
 
+/// Exports `web_tics`.
 @export("doom_tics")
 pub fn doom_tics(h: u64, count: u32, dx: i32, buttons: i32, wheel: i32) -> u32 { web_tics(h, count, dx, buttons, wheel) }
 
+/// Exports `web_screen`.
 @export("doom_screen")
 pub fn doom_screen(h: u64, mut out: [u8]) { web_screen(h, mut out) }
 
+/// Exports `web_sound`.
 @export("doom_sound")
 pub fn doom_sound(h: u64, mut out: [u8], samples: i32) { web_sound(h, mut out, samples) }
 

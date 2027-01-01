@@ -1,15 +1,19 @@
 /// WAD directory, texture composition, flats and sprites.
 namespace doom
 
+/// One entry of a WAD's directory. `pos` is an offset into `Wad.pool`.
 @derive(Copy)
 pub struct Lump { name: u64, pos: i32, size: i32 }
 
+/// A wall texture. `first` is its first column in `Wad.texcols`.
 @derive(Copy)
 pub struct TexInfo { name: u64, width: i32, height: i32, mask: i32, first: i32 }
 
+/// A frame of a sprite: one picture for each of 8 directions, and which are mirrored.
 @derive(Copy)
 pub struct SpriteFrame { rotate: i32, lump: [i32; 8], flip: [i32; 8] }
 
+/// The run of `Wad.frames` that belongs to a sprite.
 @derive(Copy)
 pub struct SpriteDef { first: i32, count: i32 }
 
@@ -43,8 +47,10 @@ pub struct Wad {
 /// A WAD that can't be used, with the reason to show the player.
 pub struct BadWad { why: str }
 
+/// An empty WAD.
 pub fn wad_new() -> Wad { Wad { index: Map.new(), texindex: Map.new() } }
 
+/// Read a signed 16-bit number.
 @inline(always)
 pub fn rd16(b: Vec<u8>, p: i32) -> i32 {
     let i = ix(p)
@@ -52,9 +58,11 @@ pub fn rd16(b: Vec<u8>, p: i32) -> i32 {
     v.to_i16().to_i32()
 }
 
+/// Read an unsigned 16-bit number.
 @inline(always)
 pub fn rdu16(b: Vec<u8>, p: i32) -> i32 { rd16(b, p) & 0xffff }
 
+/// Read a 32-bit number.
 @inline(always)
 pub fn rd32(b: Vec<u8>, p: i32) -> i32 {
     let i = ix(p)
@@ -73,6 +81,7 @@ pub fn name_at(b: Vec<u8>, p: i32) -> u64 {
     v
 }
 
+/// Pack a lump name of up to 8 letters into one number, in capitals.
 pub fn name_of(s: str) -> u64 {
     let v: u64 = 0
     for i in 0..s.len() {
@@ -84,8 +93,10 @@ pub fn name_of(s: str) -> u64 {
     v
 }
 
+/// Number of a lump, or -1 when the WAD has none.
 pub fn check_num(w: Wad, name: str) -> i32 { w.index.lookup(name_of(name)) ?? -1 }
 
+/// Number of a lump the game can't do without.
 pub fn lump_num(w: Wad, name: str) -> i32 fails { BadWad } {
     let n = check_num(w, name)
     if n < 0 { fail BadWad { why: "The WAD has no $name lump." } }
@@ -229,6 +240,7 @@ pub fn get_column(w: Wad, tex: i32, col: i32) -> i32 {
     w.texcols[ix(t.first + (col & t.mask))]
 }
 
+/// Number of a texture, 0 for `-` (none), or -1 when it is missing.
 pub fn check_texture(w: Wad, name: u64) -> i32 {
     if (name & 255) == 45 { return 0 }
     w.texindex.lookup(name) ?? -1
@@ -237,6 +249,7 @@ pub fn check_texture(w: Wad, name: u64) -> i32 {
 /// Unknown textures draw as texture 0 (nothing) instead of stopping the game.
 pub fn texture_num(w: Wad, name: u64) -> i32 { imax(check_texture(w, name), 0) }
 
+/// Number of a flat, or 0 when it is missing.
 pub fn flat_num(w: Wad, name: u64) -> i32 {
     let n = w.index.lookup(name) ?? -1
     if n < w.firstflat || n >= w.firstflat + w.numflats { 0 } else { n - w.firstflat }

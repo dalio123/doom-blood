@@ -30,6 +30,7 @@ priv struct DrawSeg { seg: i32, x1: i32, x2: i32, scale1: i32, scale2: i32 = 0, 
 @derive(Copy)
 priv struct VisSprite { x1: i32, x2: i32, gx: i32 = 0, gy: i32 = 0, gz: i32 = 0, gzt: i32 = 0, startfrac: i32, scale: i32, xiscale: i32, texmid: i32, lump: i32, cmap: i32, flags: i32 }
 
+/// The screen, the view's size and place, and the renderer's working lists.
 pub struct Render {
     screen: Vec<u8> = []
     setblocks: i32 = 10
@@ -93,6 +94,7 @@ priv const FUZZ: [i32; 50] = [1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1,
 /// Box corners that bound a node seen from each of the nine positions around it.
 priv const CHECKCOORD: [i32; 44] = [3, 0, 2, 1, 3, 0, 2, 0, 3, 1, 2, 0, 0, 0, 0, 0, 2, 0, 2, 1, 0, 0, 0, 0, 3, 1, 3, 0, 0, 0, 0, 0, 2, 0, 3, 1, 2, 1, 3, 1, 2, 1, 3, 0]
 
+/// A renderer with a black screen.
 pub fn render_new() -> Render {
     Render {
         screen: Vec.filled(64000, 0),

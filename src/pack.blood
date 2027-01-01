@@ -2,6 +2,7 @@
 /// directions, so what is saved and what is loaded can't drift apart.
 namespace doom
 
+/// A list of numbers being written, or read back when `loading` is set.
 pub struct Packer {
     words: Vec<i32> = []
     at: u64 = 0
@@ -10,6 +11,7 @@ pub struct Packer {
     bad: bool = false
 }
 
+/// Write or read a number.
 pub fn pack_i32(mut p: Packer, mut v: i32) {
     if !p.loading { p.words.push(v); return }
     if p.at >= p.words.len() { p.bad = true; return }
@@ -17,12 +19,14 @@ pub fn pack_i32(mut p: Packer, mut v: i32) {
     p.at += 1
 }
 
+/// Write or read an unsigned number.
 pub fn pack_u32(mut p: Packer, mut v: u32) {
     let w = v.to_i32()
     pack_i32(mut p, mut w)
     v = w.to_u32()
 }
 
+/// Write or read a yes or no.
 pub fn pack_bool(mut p: Packer, mut v: bool) {
     let w = b2i(v)
     pack_i32(mut p, mut w)
@@ -37,6 +41,7 @@ pub fn pack_len(mut p: Packer, len: u64) -> u64 {
     w.to_u64()
 }
 
+/// Write or read a list and its length.
 pub fn pack_ints(mut p: Packer, mut v: Vec<i32>) {
     let n = pack_len(mut p, v.len())
     if p.loading { v = Vec.filled(n, 0) }

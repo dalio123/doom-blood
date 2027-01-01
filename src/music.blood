@@ -39,6 +39,7 @@ priv struct Voice {
     freq: i32 = 0
 }
 
+/// The song playing and the state of its channels and voices.
 pub struct Music {
     /// Volume from the menu, 0 to 15.
     volume: i32 = 8
@@ -63,12 +64,14 @@ pub struct Music {
     logging: bool = false
 }
 
+/// A silent player with all voices free.
 pub fn music_new() -> Music {
     let free: Vec<i32> = []
     for i in 0..VOICES { free.push(i) }
     Music { chans: [MidiChannel {}; 16], voices: [Voice {}; 9], chip: opl_new(), free }
 }
 
+/// Find the instruments in the WAD and set up the chip.
 pub fn music_init(mut g: Game) {
     let n = check_num(g.wad, "GENMIDI")
     g.mus.genmidi = if n >= 0 { g.wad.lumps[ix(n)].pos + GENMIDIHEADER } else { -1 }
@@ -420,6 +423,7 @@ pub fn music_render(mut m: Music, pool: Vec<u8>, mut out: Vec<i32>, count: i32) 
     }
 }
 
+/// Stop the song and free its voices.
 pub fn stop_music(mut g: Game) {
     while g.mus.used.len() > 0 { release_voice(mut g.mus, 0) }
     g.mus.current = 0
@@ -427,6 +431,7 @@ pub fn stop_music(mut g: Game) {
     g.mus.next = 0
 }
 
+/// Start a song, unless it is already playing.
 pub fn change_music(mut g: Game, song0: i32, looping: bool) {
     // The WAD has a second version of the title music made for this chip.
     let song = if song0 == MUS_INTRO && check_num(g.wad, "D_INTROA") >= 0 { MUS_INTROA } else { song0 }
@@ -444,6 +449,7 @@ pub fn change_music(mut g: Game, song0: i32, looping: bool) {
     start_song(mut g.mus)
 }
 
+/// Hold the music.
 pub fn s_pause(mut g: Game) {
     if g.mus.current == 0 || g.mus.paused { return }
     g.mus.paused = true
@@ -453,4 +459,5 @@ pub fn s_pause(mut g: Game) {
     }
 }
 
+/// Go on with the music.
 pub fn s_resume(mut g: Game) { g.mus.paused = false }

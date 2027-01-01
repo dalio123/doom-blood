@@ -13,6 +13,7 @@ priv const ZOOMIN: i32 = 66846
 priv const ZOOMOUT: i32 = 64250
 priv const R8: i32 = 1198372
 
+/// The automap's view, zoom, marks and switches.
 pub struct Automap {
     cheating: i32 = 0
     grid: bool = false
@@ -49,6 +50,7 @@ pub struct Automap {
     lastmap: i32 = -1
 }
 
+/// An automap with no marks.
 pub fn automap_new() -> Automap { Automap { markx: [-1; 10], marky: [0; 10] } }
 
 @overflow(wrap)
@@ -144,6 +146,7 @@ priv fn am_save(mut g: Game) {
     g.am.oldh = g.am.h
 }
 
+/// Close the automap and show the 3D view again.
 pub fn am_stop(mut g: Game) {
     g.automapactive = false
     g.viewactive = true
@@ -215,6 +218,7 @@ pub fn am_key(mut g: Game, key: i32, down: bool) -> bool {
     true
 }
 
+/// Follow the player, zoom and pan, once a tic.
 @overflow(wrap)
 pub fn am_ticker(mut g: Game) {
     if !g.automapactive { return }
@@ -351,6 +355,7 @@ priv fn am_symbol(mut g: Game, m: Mobj, ax: i32, ay: i32, bx: i32, by: i32, colo
     am_line(mut g, m.x + fixed_mul(ax, c) - fixed_mul(ay, s), m.y + fixed_mul(ax, s) + fixed_mul(ay, c), m.x + fixed_mul(bx, c) - fixed_mul(by, s), m.y + fixed_mul(bx, s) + fixed_mul(by, c), color)
 }
 
+/// Draw the whole automap.
 pub fn am_drawer(mut g: Game) {
     for i in 0..ix(AM_W * AM_H) { g.rend.screen[i] = 0 }
     if g.am.grid { draw_grid(mut g) }

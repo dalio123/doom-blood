@@ -86,6 +86,7 @@ priv fn give_card(mut g: Game, p: i32, card: i32, text: str) -> bool {
     !g.netgame
 }
 
+/// Give a power-up. False when the player can't use it.
 pub fn give_power(mut g: Game, p: i32, power: i32) -> bool {
     let i = ix(p)
     let w = ix(power)
@@ -188,6 +189,7 @@ priv fn take_item(mut g: Game, p: i32, sprite: i32, dropped: bool) -> i32 {
     -1
 }
 
+/// Pick up an item that an object touched.
 @overflow(wrap)
 pub fn touch_special_thing(mut g: Game, special: i32, toucher: i32) {
     let s = g.mobjs[ix(special)]
@@ -245,6 +247,7 @@ priv fn kill_mobj(mut g: Game, source: i32, target: i32) {
     g.mobjs[ix(mo)].flags |= MF_DROPPED
 }
 
+/// Hurt an object. `inflictor` is what hit it and `source` is who is to blame; either can be -1.
 @overflow(wrap)
 pub fn damage_mobj(mut g: Game, target: i32, inflictor: i32, source: i32, damage0: i32) {
     let i = ix(target)
@@ -378,6 +381,7 @@ priv fn death_think(mut g: Game, p: i32) {
     if (g.players[i].cmd.buttons & BT_USE) != 0 { g.players[i].playerstate = PST_REBORN }
 }
 
+/// Move a player and its weapon by one tic.
 pub fn player_think(mut g: Game, p: i32) {
     let i = ix(p)
     let mo = g.players[i].mo
@@ -434,6 +438,7 @@ priv fn choose_weapon(mut g: Game, p: i32, slot: i32) {
 
 // Weapon sprites.
 
+/// Put a weapon or flash into a state and run its action.
 pub fn set_psprite(mut g: Game, p: i32, pos: i32, state0: i32) {
     let i = ix(p)
     let k = ix(pos)
@@ -466,6 +471,7 @@ priv fn bring_up_weapon(mut g: Game, p: i32) {
     set_psprite(mut g, p, PS_WEAPON, WEAPONINFO[ix(w)].up)
 }
 
+/// Raise the current weapon at the start of a level or life.
 pub fn setup_psprites(mut g: Game, p: i32) {
     let i = ix(p)
     g.players[i].psprites[0].state = 0

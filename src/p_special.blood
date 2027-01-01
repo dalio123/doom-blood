@@ -46,15 +46,19 @@ priv const MOVE_OK: i32 = 0
 priv const MOVE_CRUSHED: i32 = 1
 priv const MOVE_PASTDEST: i32 = 2
 
+/// A door that is moving or waiting.
 @derive(Copy)
 pub struct Door { th: i32 = 0, sector: i32 = 0, kind: i32 = 0, topheight: i32 = 0, speed: i32 = 131072, direction: i32 = 0, topwait: i32 = 150, topcountdown: i32 = 0 }
 
+/// A lift.
 @derive(Copy)
 pub struct Plat { th: i32 = 0, sector: i32 = 0, kind: i32 = 0, speed: i32 = 65536, low: i32 = 0, high: i32 = 0, wait: i32 = 0, count: i32 = 0, status: i32 = 0, oldstatus: i32 = 0, tag: i32 = 0, active: bool = true }
 
+/// A moving ceiling or crusher.
 @derive(Copy)
 pub struct Ceiling { th: i32 = 0, sector: i32 = 0, kind: i32 = 0, bottomheight: i32 = 0, topheight: i32 = 0, speed: i32 = 65536, crush: bool = false, direction: i32 = 0, tag: i32 = 0, olddirection: i32 = 0, active: bool = true }
 
+/// A moving floor.
 @derive(Copy)
 pub struct Floor { th: i32 = 0, sector: i32 = 0, kind: i32 = 0, crush: bool = false, direction: i32 = 0, newspecial: i32 = 0, texture: i32 = 0, dest: i32 = 0, speed: i32 = 65536 }
 
@@ -62,9 +66,11 @@ pub struct Floor { th: i32 = 0, sector: i32 = 0, kind: i32 = 0, crush: bool = fa
 @derive(Copy)
 pub struct Light { th: i32 = 0, sector: i32 = 0, count: i32 = 0, maxlight: i32 = 0, minlight: i32 = 0, up: i32 = 0, down: i32 = 0 }
 
+/// A pressed switch that will change back.
 @derive(Copy)
 pub struct Button { line: i32, place: i32, texture: i32, timer: i32 }
 
+/// A cycle of wall textures or flats.
 @derive(Copy)
 pub struct Anim { istexture: bool, base: i32, count: i32 }
 
@@ -73,6 +79,7 @@ priv const TEXANIMS: [str; 26] = ["BLODGR1", "BLODGR4", "SLADRIP1", "SLADRIP3", 
 /// Switch names without their `SW1` or `SW2` prefix: 19 shareware, 10 registered, 11 Doom II.
 priv const SWITCHES: [str; 40] = ["BRCOM", "BRN1", "BRN2", "BRNGN", "BROWN", "COMM", "COMP", "DIRT", "EXIT", "GRAY", "GRAY1", "METAL", "PIPE", "SLAD", "STARG", "STON1", "STON2", "STONE", "STRTN", "BLUE", "CMT", "GARG", "GSTON", "HOT", "LION", "SATYR", "SKIN", "VINE", "WOOD", "PANEL", "ROCK", "MET2", "WDMET", "BRIK", "MOD1", "ZIM", "STON6", "TEK", "MARB", "SKULL"]
 
+/// Find the WAD's animations and switches.
 pub fn init_specials(mut g: Game) {
     let i: u64 = 0
     while i < 18 {
@@ -209,6 +216,7 @@ priv fn finish(mut g: Game, sec: i32, th: i32) {
 
 // Doors.
 
+/// Move a door by one tic.
 pub fn t_vertical_door(mut g: Game, id: i32) {
     let i = ix(id)
     let d = g.doors[i]
@@ -279,6 +287,7 @@ priv fn add_door(mut g: Game, door: Door) {
     g.sectors[ix(door.sector)].specialdata = th
 }
 
+/// Start a door in every sector with a tag. True when any started.
 @overflow(wrap)
 pub fn ev_do_door(mut g: Game, tag: i32, kind: i32) -> bool {
     let sec = next_tagged(g, tag, -1)
@@ -359,6 +368,7 @@ priv fn ev_vertical_door(mut g: Game, l: i32, mo: i32) {
 
 // Platforms.
 
+/// Move a lift by one tic.
 pub fn t_plat_raise(mut g: Game, id: i32) {
     let i = ix(id)
     let p = g.plats[i]
@@ -462,6 +472,7 @@ priv fn ev_stop_plat(mut g: Game, tag: i32) {
 
 // Ceilings.
 
+/// Move a ceiling by one tic.
 pub fn t_move_ceiling(mut g: Game, id: i32) {
     let i = ix(id)
     let c = g.ceilings[i]
@@ -536,6 +547,7 @@ priv fn ev_ceiling_stop(mut g: Game, tag: i32) {
 
 // Floors.
 
+/// Move a floor by one tic.
 pub fn t_move_floor(mut g: Game, id: i32) {
     let f = g.floors[ix(id)]
     let res = move_plane(mut g, f.sector, f.speed, f.dest, f.crush, false, f.direction)
@@ -701,6 +713,7 @@ priv fn add_light(mut g: Game, func: i32, light: Light) {
     g.sectors[ix(light.sector)].special = 0
 }
 
+/// Flicker a light like fire.
 pub fn t_fire_flicker(mut g: Game, id: i32) {
     let i = ix(id)
     g.lights[i].count -= 1
@@ -712,6 +725,7 @@ pub fn t_fire_flicker(mut g: Game, id: i32) {
     g.lights[i].count = 4
 }
 
+/// Flash a light at random.
 pub fn t_light_flash(mut g: Game, id: i32) {
     let i = ix(id)
     g.lights[i].count -= 1
@@ -723,6 +737,7 @@ pub fn t_light_flash(mut g: Game, id: i32) {
     g.lights[i].count = r + 1
 }
 
+/// Flash a light steadily.
 pub fn t_strobe_flash(mut g: Game, id: i32) {
     let i = ix(id)
     g.lights[i].count -= 1
@@ -733,6 +748,7 @@ pub fn t_strobe_flash(mut g: Game, id: i32) {
     g.lights[i].count = if dark { l.up } else { l.down }
 }
 
+/// Fade a light up and down.
 pub fn t_glow(mut g: Game, id: i32) {
     let i = ix(id)
     let l = g.lights[i]
@@ -913,6 +929,7 @@ pub fn use_special_line(mut g: Game, mo: i32, l: i32, side: i32) -> bool {
     true
 }
 
+/// Trigger a line that an object walked over.
 pub fn cross_special_line(mut g: Game, l: i32, side: i32, mo: i32) {
     let sp = g.lines[ix(l)].special
     let tag = g.lines[ix(l)].tag
@@ -979,6 +996,7 @@ pub fn cross_special_line(mut g: Game, l: i32, side: i32, mo: i32) {
     }
 }
 
+/// Trigger a line that was shot.
 pub fn shoot_special_line(mut g: Game, mo: i32, l: i32) {
     let sp = g.lines[ix(l)].special
     let tag = g.lines[ix(l)].tag
@@ -1000,6 +1018,7 @@ pub fn shoot_special_line(mut g: Game, mo: i32, l: i32) {
     }
 }
 
+/// Apply damage, secrets and exits from the floor a player stands on.
 pub fn player_in_special_sector(mut g: Game, p: i32) {
     let i = ix(p)
     let mo = g.players[i].mo
@@ -1024,6 +1043,7 @@ pub fn player_in_special_sector(mut g: Game, p: i32) {
     }
 }
 
+/// Advance animations, scrolling walls and pressed switches by one tic.
 @overflow(wrap)
 pub fn update_specials(mut g: Game) {
     for a in 0..g.anims.len() {
@@ -1050,6 +1070,7 @@ pub fn update_specials(mut g: Game) {
     }
 }
 
+/// Start the lights, doors and scrolling walls a level begins with.
 pub fn spawn_specials(mut g: Game) {
     for s in 0..g.sectors.len().to_i32() {
         let i = ix(s)

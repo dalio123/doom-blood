@@ -6,7 +6,15 @@ game data of its own: you supply the WAD from your copy of Doom.
 The game itself is about 11,000 lines of Blood, plus 4,700 lines of tables generated from the original source. On 64-bit Windows and in
 the browser it needs no other libraries. The other systems use SDL.
 
-More to read: [how the code works](docs/ARCHITECTURE.md), [building](docs/BUILDING.md) and [testing](docs/TESTING.md).
+| Guide | What is in it |
+|---|---|
+| [Playing](docs/PLAYING.md) | WADs, settings, saved games, cheats, fixing problems |
+| [How the code works](docs/ARCHITECTURE.md) | The design, every source file, the WebAssembly interface |
+| [Building](docs/BUILDING.md) | Building for each system |
+| [Testing](docs/TESTING.md) | The test commands |
+| [Making a release](docs/RELEASING.md) | Versions, packaging, publishing |
+| [Contributing](CONTRIBUTING.md) | Reporting bugs and changing the code |
+| [Changes](CHANGELOG.md) | What is in each version |
 
 ## Download
 
@@ -78,7 +86,7 @@ Settings (`doom.cfg`) and saved games (`doomsav0.dsg` to `doomsav5.dsg`) are kep
 | Pause | Pause |
 | Full screen | Alt+Enter |
 
-The original cheat codes work. To run all the time, set `"alwaysrun":true` in `doom.cfg`; Shift
+The original [cheat codes](docs/PLAYING.md#cheat-codes) work. To run all the time, set `"alwaysrun":true` in `doom.cfg`; Shift
 then walks.
 
 ## What is different from the original
