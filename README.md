@@ -8,19 +8,21 @@ the browser it needs no other libraries. The other systems use SDL.
 
 More to read: [how the code works](docs/ARCHITECTURE.md), [building](docs/BUILDING.md) and [testing](docs/TESTING.md).
 
-## Systems
+## Download
 
-This repository holds only source code, so [build](docs/BUILDING.md) the version you need. These are the files the build scripts make:
+Get the file for your system from the [releases page](https://github.com/dalio123/doom-blood/releases), or
+[build it yourself](docs/BUILDING.md).
 
 | System | File |
 |---|---|
-| Windows 10 and 11, 64-bit | `doom.exe` |
-| Windows 10, 32-bit | `win32/doom32.exe`, with `SDL3.dll` next to it |
-| Linux, 64-bit Intel and AMD | `linux64/doom` |
-| Linux, 32-bit Intel and AMD | `linux32/doom` |
+| Windows 10 and 11, 64-bit | `Doom-windows-64bit.zip` |
+| Windows 10, 32-bit | `Doom-windows-32bit.zip`. Keep `SDL3.dll` next to `doom32.exe` |
+| Linux, 64-bit Intel and AMD | `Doom-linux-64bit.tar.gz` |
+| Linux, 32-bit Intel and AMD | `Doom-linux-32bit.tar.gz` |
 | macOS 11 or later, Intel and Apple Silicon | `Doom-mac.zip` |
-| Android 7 or later | `Doom.apk` |
-| iPhone and iPad, iOS 13 or later | `Doom.ipa`, which you have to sign yourself |
+| Android 7 or later | `Doom-android.apk` |
+| iPhone and iPad, iOS 13 or later | `Doom-ios.ipa`, which you have to sign yourself |
+| Web browsers | `Doom-web.zip`, with a server for 64-bit Linux (glibc 2.34 or later) |
 
 **Linux:** needs glibc 2.28 or later (2018) and X11 or XWayland. If it won't start, run `chmod +x doom`. Saved games are in
 `~/.local/share/blood-doom`. If there is no file window, put the WAD next to `doom`.
@@ -28,17 +30,20 @@ This repository holds only source code, so [build](docs/BUILDING.md) the version
 **Mac:** unpack the zip and open Doom. The app isn't notarized by Apple, so macOS blocks it the first time: go to System
 Settings, Privacy & Security, and choose Open Anyway. Saved games are in `~/Library/Application Support/blood-doom`.
 
-**Android:** copy `Doom.apk` and your WAD to the phone, open the APK, and allow installing from that source. Then start Doom
+**Android:** copy `Doom-android.apk` and your WAD to the phone, open the APK, and allow installing from that source. Then start Doom
 and tap to choose the WAD. The app keeps its own copy.
 
 The Mac and iOS versions have never been run on a real device.
 
-**iPhone and iPad:** Apple only runs signed apps. Sign and install `Doom.ipa` with your own Apple ID, using a tool such as
+**iPhone and iPad:** Apple only runs signed apps. Sign and install `Doom-ios.ipa` with your own Apple ID, using a tool such as
 Sideloadly or AltStore, or with Xcode. With a free Apple ID it stops working after 7 days, until you sign it again. Then copy the WAD
 to the Doom folder in the Files app (On My iPhone, Doom), or with Finder on a Mac, and tap the screen.
 
 **Touch controls:** put your left thumb anywhere on the left to move, and drag on the right to turn. The buttons are FIRE, USE, GUN
 (next weapon), MAP and MENU. A keyboard and mouse work too. Saved games are named with the date and time.
+
+**Web browsers:** unpack the zip, run `./doom_server 1993 . /path/to/DOOM.WAD` in its folder, and open `http://localhost:1993`.
+Anyone who can open the page can also download the WAD, so keep it on your own network.
 
 ## Play on 64-bit Windows
 
@@ -103,6 +108,7 @@ GNU General Public License, version 2 or later; see [COPYING.md](COPYING.md).
 - Doom source code, copyright id Software 1993-1996, released under the GPL.
 - Music driver behaviour and tables from Chocolate Doom, copyright Simon Howard and contributors, GPL.
 - SDL, copyright Sam Lantinga, zlib licence; wasm2c's runtime from WABT, Apache 2.0 licence. See `licences`.
+- Blood's runtime, which is part of the programs, copyright Anomaly, MIT licence. Its own notices are in `licences` too.
 - FM chip emulation after Nuked OPL3, copyright Alexey Khokholov, LGPL 2.1 or later.
 
 Doom is a trademark of id Software. This port isn't connected with or endorsed by id Software.
