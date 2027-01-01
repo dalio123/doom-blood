@@ -1,0 +1,394 @@
+/// The automap (am_map).
+namespace doom
+
+priv const AM_W: i32 = 320
+priv const AM_H: i32 = 168
+priv const REDS: i32 = 176
+priv const GREENS: i32 = 112
+priv const GRAYS: i32 = 96
+priv const BROWNS: i32 = 64
+priv const YELLOWS: i32 = 231
+priv const WHITE: i32 = 209
+priv const ZOOMIN: i32 = 66846
+priv const ZOOMOUT: i32 = 64250
+priv const R8: i32 = 1198372
+
+pub struct Automap {
+    cheating: i32 = 0
+    grid: bool = false
+    big: bool = false
+    follow: bool = true
+    clock: i32 = 0
+    nexttic: i32 = 0
+    lightcount: i32 = 0
+    lightlev: i32 = 0
+    panx: i32 = 0
+    pany: i32 = 0
+    zoom: i32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+    minx: i32 = 0
+    miny: i32 = 0
+    maxx: i32 = 0
+    maxy: i32 = 0
+    minscale: i32 = 0
+    maxscale: i32 = 0
+    mtof: i32 = 13107
+    ftom: i32 = 327680
+    oldx: i32 = 0
+    oldy: i32 = 0
+    oldw: i32 = 0
+    oldh: i32 = 0
+    folx: i32 = 2147483647
+    foly: i32 = 0
+    markx: [i32; 10]
+    marky: [i32; 10]
+    marknum: i32 = 0
+    lastmap: i32 = -1
+}
+
+pub fn automap_new() -> Automap { Automap { markx: [-1; 10], marky: [0; 10] } }
+
+@overflow(wrap)
+priv fn to_map(g: Game, v: i32) -> i32 { fixed_mul(v << 16, g.am.ftom) }
+
+@overflow(wrap)
+priv fn to_frame(g: Game, v: i32) -> i32 { fixed_mul(v, g.am.mtof) >> 16 }
+
+@overflow(wrap)
+priv fn frame_x(g: Game, x: i32) -> i32 { to_frame(g, x - g.am.x) }
+
+@overflow(wrap)
+priv fn frame_y(g: Game, y: i32) -> i32 { AM_H - to_frame(g, y - g.am.y) }
+
+@overflow(wrap)
+priv fn set_scale(mut g: Game, mtof: i32) {
+    g.am.mtof = mtof
+    g.am.ftom = fixed_div(FRACUNIT, mtof)
+    g.am.x += g.am.w / 2
+    g.am.y += g.am.h / 2
+    g.am.w = to_map(g, AM_W)
+    g.am.h = to_map(g, AM_H)
+    g.am.x -= g.am.w / 2
+    g.am.y -= g.am.h / 2
+}
+
+@overflow(wrap)
+priv fn am_level_init(mut g: Game) {
+    g.am.markx = [-1; 10]
+    g.am.marknum = 0
+    let a = g.vertexes[0]
+    let (x1, y1, x2, y2) = (a.x, a.y, a.x, a.y)
+    for v in g.vertexes {
+        x1 = imin(x1, v.x)
+        y1 = imin(y1, v.y)
+        x2 = imax(x2, v.x)
+        y2 = imax(y2, v.y)
+    }
+    g.am.minx = x1
+    g.am.miny = y1
+    g.am.maxx = x2
+    g.am.maxy = y2
+    g.am.minscale = imin(fixed_div(AM_W << 16, x2 - x1), fixed_div(AM_H << 16, y2 - y1))
+    g.am.maxscale = fixed_div(AM_H << 16, 32 * FRACUNIT)
+    let s = fixed_div(g.am.minscale, 45875)
+    if s > g.am.maxscale { s = g.am.minscale }
+    g.am.mtof = s
+    g.am.ftom = fixed_div(FRACUNIT, s)
+}
+
+@overflow(wrap)
+priv fn am_pan(mut g: Game) {
+    if g.am.panx != 0 || g.am.pany != 0 {
+        g.am.follow = false
+        g.am.folx = MAXINT
+    }
+    g.am.x += g.am.panx
+    g.am.y += g.am.pany
+    let hw = g.am.w / 2
+    let hh = g.am.h / 2
+    g.am.x = imax(imin(g.am.x + hw, g.am.maxx), g.am.minx) - hw
+    g.am.y = imax(imin(g.am.y + hh, g.am.maxy), g.am.miny) - hh
+}
+
+@overflow(wrap)
+priv fn am_start(mut g: Game) {
+    let level = g.gameepisode * 100 + g.gamemap
+    if g.am.lastmap != level {
+        g.am.lastmap = level
+        am_level_init(mut g)
+    }
+    g.automapactive = true
+    g.viewactive = false
+    g.am.folx = MAXINT
+    g.am.clock = 0
+    g.am.lightlev = 0
+    g.am.panx = 0
+    g.am.pany = 0
+    g.am.zoom = 0
+    g.am.w = to_map(g, AM_W)
+    g.am.h = to_map(g, AM_H)
+    let m = g.mobjs[ix(g.players[ix(g.consoleplayer)].mo)]
+    g.am.x = m.x - g.am.w / 2
+    g.am.y = m.y - g.am.h / 2
+    am_pan(mut g)
+    am_save(mut g)
+}
+
+priv fn am_save(mut g: Game) {
+    g.am.oldx = g.am.x
+    g.am.oldy = g.am.y
+    g.am.oldw = g.am.w
+    g.am.oldh = g.am.h
+}
+
+pub fn am_stop(mut g: Game) {
+    g.automapactive = false
+    g.viewactive = true
+}
+
+priv fn am_go_big(mut g: Game) {
+    g.am.big = !g.am.big
+    if g.am.big {
+        am_save(mut g)
+        set_scale(mut g, g.am.minscale)
+        return
+    }
+    g.am.w = g.am.oldw
+    g.am.h = g.am.oldh
+    g.am.x = g.am.oldx
+    g.am.y = g.am.oldy
+    g.am.folx = MAXINT
+    g.am.mtof = fixed_div(AM_W << 16, g.am.w)
+    g.am.ftom = fixed_div(FRACUNIT, g.am.mtof)
+}
+
+/// Handle a key. True when the automap used it.
+pub fn am_key(mut g: Game, key: i32, down: bool) -> bool {
+    if !g.automapactive {
+        if down && key == KEY_TAB { am_start(mut g); return true }
+        return false
+    }
+    let step = if down { to_map(g, 4) } else { 0 }
+    match key {
+        KEY_RIGHTARROW | KEY_LEFTARROW | KEY_UPARROW | KEY_DOWNARROW => {
+            if g.am.follow { return false }
+            if key == KEY_RIGHTARROW { g.am.panx = step } else if key == KEY_LEFTARROW { g.am.panx = 0 - step } else if key == KEY_UPARROW { g.am.pany = step } else { g.am.pany = 0 - step }
+            return down
+        }
+        '-' => { g.am.zoom = if down { -1 } else { 0 }; return down }
+        '=' => { g.am.zoom = if down { 1 } else { 0 }; return down }
+        _ => {}
+    }
+    if !down { return false }
+    match key {
+        KEY_TAB => {
+            g.am.big = false
+            am_stop(mut g)
+        }
+        '0' => am_go_big(mut g)
+        'f' => {
+            g.am.follow = !g.am.follow
+            g.am.folx = MAXINT
+            g.message = if g.am.follow { TXT_AMSTR_FOLLOWON } else { TXT_AMSTR_FOLLOWOFF }
+        }
+        'g' => {
+            g.am.grid = !g.am.grid
+            g.message = if g.am.grid { TXT_AMSTR_GRIDON } else { TXT_AMSTR_GRIDOFF }
+        }
+        'm' => {
+            g.message = "$TXT_AMSTR_MARKEDSPOT ${g.am.marknum}"
+            let k = ix(g.am.marknum)
+            g.am.markx[k] = g.am.x + g.am.w / 2
+            g.am.marky[k] = g.am.y + g.am.h / 2
+            g.am.marknum = (g.am.marknum + 1) % 10
+        }
+        'c' => {
+            g.am.markx = [-1; 10]
+            g.am.marknum = 0
+            g.message = TXT_AMSTR_MARKSCLEARED
+        }
+        _ => { return false }
+    }
+    true
+}
+
+@overflow(wrap)
+pub fn am_ticker(mut g: Game) {
+    if !g.automapactive { return }
+    g.am.clock += 1
+    if g.am.follow {
+        let m = g.mobjs[ix(g.players[ix(g.consoleplayer)].mo)]
+        if g.am.folx != m.x || g.am.foly != m.y {
+            g.am.x = to_map(g, to_frame(g, m.x)) - g.am.w / 2
+            g.am.y = to_map(g, to_frame(g, m.y)) - g.am.h / 2
+            g.am.folx = m.x
+            g.am.foly = m.y
+        }
+    }
+    if g.am.zoom != 0 {
+        let s = fixed_mul(g.am.mtof, if g.am.zoom > 0 { ZOOMIN } else { ZOOMOUT })
+        set_scale(mut g, imax(imin(s, g.am.maxscale), g.am.minscale))
+    }
+    if g.am.panx != 0 || g.am.pany != 0 { am_pan(mut g) }
+}
+
+priv fn outcode(x: i32, y: i32) -> i32 {
+    (if y < 0 { 8 } else if y >= AM_H { 4 } else { 0 }) | (if x < 0 { 1 } else if x >= AM_W { 2 } else { 0 })
+}
+
+/// Draw a line between two map points, clipped to the map window.
+@overflow(wrap)
+priv fn am_line(mut g: Game, ax: i32, ay: i32, bx: i32, by: i32, color: i32) {
+    let top = g.am.y + g.am.h
+    let right = g.am.x + g.am.w
+    if (ay > top && by > top) || (ay < g.am.y && by < g.am.y) || (ax < g.am.x && bx < g.am.x) || (ax > right && bx > right) { return }
+    let x1 = frame_x(g, ax)
+    let y1 = frame_y(g, ay)
+    let x2 = frame_x(g, bx)
+    let y2 = frame_y(g, by)
+    let c1 = outcode(x1, y1)
+    let c2 = outcode(x2, y2)
+    while (c1 | c2) != 0 {
+        if (c1 & c2) != 0 { return }
+        let out = if c1 != 0 { c1 } else { c2 }
+        let dx = x2 - x1
+        let dy = y1 - y2
+        let tx: i32 = 0
+        let ty: i32 = 0
+        if (out & 8) != 0 {
+            tx = x1 + (dx * y1) / dy
+        } else if (out & 4) != 0 {
+            tx = x1 + (dx * (y1 - AM_H)) / dy
+            ty = AM_H - 1
+        } else if (out & 2) != 0 {
+            ty = y1 + ((0 - dy) * (AM_W - 1 - x1)) / dx
+            tx = AM_W - 1
+        } else {
+            ty = y1 + ((0 - dy) * (0 - x1)) / dx
+        }
+        if c1 != 0 {
+            x1 = tx
+            y1 = ty
+            c1 = outcode(x1, y1)
+        } else {
+            x2 = tx
+            y2 = ty
+            c2 = outcode(x2, y2)
+        }
+    }
+    let ax2 = 2 * iabs(x2 - x1)
+    let ay2 = 2 * iabs(y2 - y1)
+    let sx = if x2 < x1 { -1 } else { 1 }
+    let sy = if y2 < y1 { -1 } else { 1 }
+    let steep = ax2 <= ay2
+    let d = if steep { ax2 - ay2 / 2 } else { ay2 - ax2 / 2 }
+    loop {
+        g.rend.screen[ix(y1 * AM_W + x1)] = color.to_u8()
+        if (steep && y1 == y2) || (!steep && x1 == x2) { return }
+        if steep {
+            if d >= 0 {
+                x1 += sx
+                d -= ay2
+            }
+            y1 += sy
+            d += ax2
+        } else {
+            if d >= 0 {
+                y1 += sy
+                d -= ax2
+            }
+            x1 += sx
+            d += ay2
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn draw_grid(mut g: Game) {
+    let color = GRAYS + 8
+    let x = g.am.x
+    let r = (x - g.bmaporgx) % MAPBLOCKSIZE
+    if r != 0 { x += MAPBLOCKSIZE - r }
+    let (x0, y0, x1, y1) = (g.am.x, g.am.y, g.am.x + g.am.w, g.am.y + g.am.h)
+    while x < x1 {
+        am_line(mut g, x, y0, x, y1, color)
+        x += MAPBLOCKSIZE
+    }
+    let y = y0
+    r = (y - g.bmaporgy) % MAPBLOCKSIZE
+    if r != 0 { y += MAPBLOCKSIZE - r }
+    while y < y1 {
+        am_line(mut g, x0, y, x1, y, color)
+        y += MAPBLOCKSIZE
+    }
+}
+
+/// The colour of a wall line, or -1 when it stays hidden.
+priv fn wall_color(g: Game, l: Line, allmap: bool) -> i32 {
+    let cheat = g.am.cheating != 0
+    if !cheat && (l.flags & ML_DONTDRAW) != 0 { return -1 }
+    if !cheat && (l.flags & ML_MAPPED) == 0 { return if allmap { GRAYS + 3 } else { -1 } }
+    if l.back < 0 { return REDS + g.am.lightlev }
+    if l.special == 39 { return REDS + 8 }
+    if (l.flags & ML_SECRET) != 0 { return REDS + g.am.lightlev }
+    let f = g.sectors[ix(l.front)]
+    let b = g.sectors[ix(l.back)]
+    if b.floorheight != f.floorheight { return BROWNS + g.am.lightlev }
+    if b.ceilingheight != f.ceilingheight { return YELLOWS + g.am.lightlev }
+    if cheat { GRAYS + g.am.lightlev } else { -1 }
+}
+
+priv const ARROW: [i32; 28] = [-7, 0, 8, 0, 8, 0, 4, 2, 8, 0, 4, -2, -7, 0, -9, 2, -7, 0, -9, -2, -5, 0, -7, 2, -5, 0, -7, -2]
+
+/// Draw a map symbol given in eighths of `unit`.
+@overflow(wrap)
+priv fn am_symbol(mut g: Game, m: Mobj, ax: i32, ay: i32, bx: i32, by: i32, color: i32) {
+    let c = fcos(m.angle)
+    let s = fsin(m.angle)
+    am_line(mut g, m.x + fixed_mul(ax, c) - fixed_mul(ay, s), m.y + fixed_mul(ax, s) + fixed_mul(ay, c), m.x + fixed_mul(bx, c) - fixed_mul(by, s), m.y + fixed_mul(bx, s) + fixed_mul(by, c), color)
+}
+
+pub fn am_drawer(mut g: Game) {
+    for i in 0..ix(AM_W * AM_H) { g.rend.screen[i] = 0 }
+    if g.am.grid { draw_grid(mut g) }
+    let p = g.players[ix(g.consoleplayer)]
+    let allmap = p.powers[ix(PW_ALLMAP)] != 0
+    for i in 0..g.lines.len() {
+        let l = g.lines[i]
+        let color = wall_color(g, l, allmap)
+        if color < 0 { continue }
+        let a = g.vertexes[ix(l.v1)]
+        let b = g.vertexes[ix(l.v2)]
+        am_line(mut g, a.x, a.y, b.x, b.y, color)
+    }
+    let m = g.mobjs[ix(p.mo)]
+    let u = R8 / 8
+    let k: u64 = 0
+    while k < 28 {
+        am_symbol(mut g, m, ARROW[k] * u, ARROW[k + 1] * u, ARROW[k + 2] * u, ARROW[k + 3] * u, WHITE)
+        k += 4
+    }
+    if g.am.cheating == 2 {
+        for s in 0..g.sectors.len() {
+            let t = g.sectors[s].thinglist
+            while t >= 0 {
+                let o = g.mobjs[ix(t)]
+                let color = GREENS + g.am.lightlev
+                am_symbol(mut g, o, -524288, -734000, FRACUNIT * 16, 0, color)
+                am_symbol(mut g, o, FRACUNIT * 16, 0, -524288, 734000, color)
+                am_symbol(mut g, o, -524288, 734000, -524288, -734000, color)
+                t = o.snext
+            }
+        }
+    }
+    g.rend.screen[ix(AM_W * (AM_H + 1) / 2)] = GRAYS.to_u8()
+    for i in 0..10i32 {
+        if g.am.markx[ix(i)] == -1 { continue }
+        let x = frame_x(g, g.am.markx[ix(i)])
+        let y = frame_y(g, g.am.marky[ix(i)])
+        if x >= 0 && x <= AM_W - 5 && y >= 0 && y <= AM_H - 6 { draw_patch(mut g, x, y, "AMMNUM$i") }
+    }
+}

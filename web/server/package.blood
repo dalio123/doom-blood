@@ -1,0 +1,12 @@
+/// The web server for the browser version of Doom.
+Package {
+    name: "doom_server"
+    version: "1.0.0"
+    entry: "doom_server.main"
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] },
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] },
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] },
+    ]
+}

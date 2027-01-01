@@ -1,0 +1,415 @@
+/// Core types and fixed-point helpers. Every C global lives in one `Game` value, and every C
+/// pointer into level data is an `i32` index (`-1` is null).
+namespace doom
+
+pub const FRACUNIT: i32 = 65536
+pub const FRACBITS: i32 = 16
+pub const MAXINT: i32 = 2147483647
+pub const MININT: i32 = -2147483648
+pub const ANG45: u32 = 0x20000000
+pub const ANG90: u32 = 0x40000000
+pub const ANG180: u32 = 0x80000000
+pub const ANG270: u32 = 0xc0000000
+pub const ANGSHIFT: u32 = 19
+pub const FINEMASK: i32 = 8191
+pub const SCREENWIDTH: i32 = 320
+pub const SCREENHEIGHT: i32 = 200
+pub const MAXPLAYERS: i32 = 4
+pub const NONE: i32 = -1
+
+pub const BOXTOP: u64 = 0
+pub const BOXBOTTOM: u64 = 1
+pub const BOXLEFT: u64 = 2
+pub const BOXRIGHT: u64 = 3
+
+pub const MAPBLOCKSHIFT: i32 = 23
+pub const MAPBTOFRAC: i32 = 7
+pub const MAPBLOCKSIZE: i32 = 8388608
+pub const MAXRADIUS: i32 = 2097152
+pub const VIEWHEIGHT: i32 = 2686976
+pub const MAXMOVE: i32 = 1966080
+pub const MELEERANGE: i32 = 4194304
+pub const MISSILERANGE: i32 = 134217728
+pub const FLOATSPEED: i32 = 262144
+pub const ONFLOORZ: i32 = -2147483648
+pub const ONCEILINGZ: i32 = 2147483647
+
+pub const ML_BLOCKING: i32 = 1
+pub const ML_BLOCKMONSTERS: i32 = 2
+pub const ML_TWOSIDED: i32 = 4
+pub const ML_DONTPEGTOP: i32 = 8
+pub const ML_DONTPEGBOTTOM: i32 = 16
+pub const ML_SECRET: i32 = 32
+pub const ML_SOUNDBLOCK: i32 = 64
+pub const ML_DONTDRAW: i32 = 128
+pub const ML_MAPPED: i32 = 256
+
+pub const ST_HORIZONTAL: i32 = 0
+pub const ST_VERTICAL: i32 = 1
+pub const ST_POSITIVE: i32 = 2
+pub const ST_NEGATIVE: i32 = 3
+
+pub const MODE_SHAREWARE: i32 = 0
+pub const MODE_REGISTERED: i32 = 1
+pub const MODE_COMMERCIAL: i32 = 2
+pub const MODE_RETAIL: i32 = 3
+
+pub const GS_LEVEL: i32 = 0
+pub const GS_INTERMISSION: i32 = 1
+pub const GS_FINALE: i32 = 2
+pub const GS_DEMOSCREEN: i32 = 3
+
+pub const GA_NOTHING: i32 = 0
+pub const GA_LOADLEVEL: i32 = 1
+pub const GA_NEWGAME: i32 = 2
+pub const GA_LOADGAME: i32 = 3
+pub const GA_SAVEGAME: i32 = 4
+pub const GA_PLAYDEMO: i32 = 5
+pub const GA_COMPLETED: i32 = 6
+pub const GA_VICTORY: i32 = 7
+pub const GA_WORLDDONE: i32 = 8
+
+pub const SK_BABY: i32 = 0
+pub const SK_EASY: i32 = 1
+pub const SK_MEDIUM: i32 = 2
+pub const SK_HARD: i32 = 3
+pub const SK_NIGHTMARE: i32 = 4
+
+pub const PST_LIVE: i32 = 0
+pub const PST_DEAD: i32 = 1
+pub const PST_REBORN: i32 = 2
+
+pub const CF_NOCLIP: i32 = 1
+pub const CF_GODMODE: i32 = 2
+pub const CF_NOMOMENTUM: i32 = 4
+
+pub const WP_FIST: i32 = 0
+pub const WP_PISTOL: i32 = 1
+pub const WP_SHOTGUN: i32 = 2
+pub const WP_CHAINGUN: i32 = 3
+pub const WP_MISSILE: i32 = 4
+pub const WP_PLASMA: i32 = 5
+pub const WP_BFG: i32 = 6
+pub const WP_CHAINSAW: i32 = 7
+pub const WP_SUPERSHOTGUN: i32 = 8
+pub const NUMWEAPONS: i32 = 9
+pub const WP_NOCHANGE: i32 = 10
+
+pub const AM_CLIP: i32 = 0
+pub const AM_SHELL: i32 = 1
+pub const AM_CELL: i32 = 2
+pub const AM_MISL: i32 = 3
+pub const NUMAMMO: i32 = 4
+pub const AM_NOAMMO: i32 = 5
+
+pub const PW_INVULNERABILITY: i32 = 0
+pub const PW_STRENGTH: i32 = 1
+pub const PW_INVISIBILITY: i32 = 2
+pub const PW_IRONFEET: i32 = 3
+pub const PW_ALLMAP: i32 = 4
+pub const PW_INFRARED: i32 = 5
+
+pub const IT_BLUECARD: i32 = 0
+pub const IT_YELLOWCARD: i32 = 1
+pub const IT_REDCARD: i32 = 2
+pub const IT_BLUESKULL: i32 = 3
+pub const IT_YELLOWSKULL: i32 = 4
+pub const IT_REDSKULL: i32 = 5
+
+pub const BT_ATTACK: i32 = 1
+pub const BT_USE: i32 = 2
+pub const BT_CHANGE: i32 = 4
+pub const BT_WEAPONMASK: i32 = 56
+pub const BT_WEAPONSHIFT: i32 = 3
+pub const BT_SPECIAL: i32 = 128
+pub const BTS_PAUSE: i32 = 1
+pub const BTS_SAVEGAME: i32 = 2
+
+pub const FF_FULLBRIGHT: i32 = 0x8000
+pub const FF_FRAMEMASK: i32 = 0x7fff
+
+/// Thinker functions. `TH_REMOVED` marks a thinker for unlinking on its next turn.
+pub const TH_REMOVED: i32 = -1
+pub const TH_NONE: i32 = 0
+pub const TH_MOBJ: i32 = 1
+pub const TH_DOOR: i32 = 2
+pub const TH_PLAT: i32 = 3
+pub const TH_CEILING: i32 = 4
+pub const TH_FLOOR: i32 = 5
+pub const TH_FLASH: i32 = 6
+pub const TH_STROBE: i32 = 7
+pub const TH_GLOW: i32 = 8
+pub const TH_FLICKER: i32 = 9
+
+@derive(Copy)
+pub struct Thinker { func: i32, data: i32, next: i32, prev: i32 }
+
+@derive(Copy)
+pub struct MapThing { x: i32 = 0, y: i32 = 0, angle: i32 = 0, kind: i32 = 0, options: i32 = 0 }
+
+@derive(Copy)
+pub struct Mobj {
+    th: i32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    z: i32 = 0
+    snext: i32 = -1
+    sprev: i32 = -1
+    angle: u32 = 0
+    sprite: i32 = 0
+    frame: i32 = 0
+    bnext: i32 = -1
+    bprev: i32 = -1
+    subsector: i32 = 0
+    floorz: i32 = 0
+    ceilingz: i32 = 0
+    radius: i32 = 0
+    height: i32 = 0
+    momx: i32 = 0
+    momy: i32 = 0
+    momz: i32 = 0
+    kind: i32 = 0
+    tics: i32 = 0
+    state: i32 = 0
+    flags: i32 = 0
+    health: i32 = 0
+    movedir: i32 = 0
+    movecount: i32 = 0
+    target: i32 = -1
+    reactiontime: i32 = 0
+    threshold: i32 = 0
+    player: i32 = -1
+    lastlook: i32 = 0
+    spawnpoint: MapThing
+    tracer: i32 = -1
+}
+
+@derive(Copy)
+pub struct Vertex { x: i32, y: i32 }
+
+@derive(Copy)
+pub struct Sector {
+    floorheight: i32
+    ceilingheight: i32
+    floorpic: i32
+    ceilingpic: i32
+    lightlevel: i32
+    special: i32
+    tag: i32
+    soundtraversed: i32 = 0
+    soundtarget: i32 = -1
+    blockbox: [i32; 4]
+    soundx: i32 = 0
+    soundy: i32 = 0
+    validcount: i32 = 0
+    thinglist: i32 = -1
+    /// The thinker moving this sector, or 0 (the list head) when it is idle.
+    specialdata: i32 = 0
+    linecount: i32 = 0
+    linestart: i32 = 0
+}
+
+@derive(Copy)
+pub struct Side { textureoffset: i32, rowoffset: i32, toptexture: i32, bottomtexture: i32, midtexture: i32, sector: i32 }
+
+@derive(Copy)
+pub struct Line {
+    v1: i32
+    v2: i32
+    dx: i32
+    dy: i32
+    flags: i32
+    special: i32
+    tag: i32
+    side0: i32
+    side1: i32
+    bbox: [i32; 4]
+    slopetype: i32
+    front: i32
+    back: i32
+    validcount: i32 = 0
+}
+
+@derive(Copy)
+pub struct Subsector { sector: i32, numlines: i32, firstline: i32 }
+
+@derive(Copy)
+pub struct Seg { v1: i32, v2: i32, offset: i32, angle: u32, side: i32, line: i32, front: i32, back: i32 }
+
+@derive(Copy)
+pub struct Node { x: i32, y: i32, dx: i32, dy: i32, bbox0: [i32; 4], bbox1: [i32; 4], child0: i32, child1: i32 }
+
+@derive(Copy)
+pub struct DivLine { x: i32 = 0, y: i32 = 0, dx: i32 = 0, dy: i32 = 0 }
+
+@derive(Copy)
+pub struct Intercept { frac: i32, isaline: bool, idx: i32 }
+
+@derive(Copy)
+pub struct TicCmd { forwardmove: i32 = 0, sidemove: i32 = 0, angleturn: i32 = 0, buttons: i32 = 0 }
+
+@derive(Copy)
+pub struct PspDef { state: i32 = 0, tics: i32 = 0, sx: i32 = 0, sy: i32 = 0 }
+
+@derive(Copy)
+pub struct Player {
+    mo: i32 = -1
+    playerstate: i32 = 0
+    cmd: TicCmd
+    viewz: i32 = 0
+    viewheight: i32 = 0
+    deltaviewheight: i32 = 0
+    bob: i32 = 0
+    health: i32 = 0
+    armorpoints: i32 = 0
+    armortype: i32 = 0
+    powers: [i32; 6]
+    cards: [i32; 6]
+    backpack: bool = false
+    frags: [i32; 4]
+    readyweapon: i32 = 0
+    pendingweapon: i32 = 0
+    weaponowned: [i32; 9]
+    ammo: [i32; 4]
+    maxammo: [i32; 4]
+    attackdown: bool = false
+    usedown: bool = false
+    cheats: i32 = 0
+    refire: i32 = 0
+    killcount: i32 = 0
+    itemcount: i32 = 0
+    secretcount: i32 = 0
+    damagecount: i32 = 0
+    bonuscount: i32 = 0
+    attacker: i32 = -1
+    extralight: i32 = 0
+    fixedcolormap: i32 = 0
+    psprites: [PspDef; 2]
+    didsecret: bool = false
+}
+
+pub fn player_zero() -> Player {
+    Player {
+        cmd: TicCmd {},
+        powers: [0; 6],
+        cards: [0; 6],
+        frags: [0; 4],
+        weaponowned: [0; 9],
+        ammo: [0; 4],
+        maxammo: [0; 4],
+        psprites: [PspDef {}, PspDef {}],
+    }
+}
+
+@derive(Copy)
+pub struct WeaponInfo { ammo: i32, up: i32, down: i32, ready: i32, atk: i32, flash: i32 }
+
+pub const WEAPONINFO: [WeaponInfo; 9] = [
+    WeaponInfo { ammo: 5, up: S_PUNCHUP, down: S_PUNCHDOWN, ready: S_PUNCH, atk: S_PUNCH1, flash: 0 },
+    WeaponInfo { ammo: 0, up: S_PISTOLUP, down: S_PISTOLDOWN, ready: S_PISTOL, atk: S_PISTOL1, flash: S_PISTOLFLASH },
+    WeaponInfo { ammo: 1, up: S_SGUNUP, down: S_SGUNDOWN, ready: S_SGUN, atk: S_SGUN1, flash: S_SGUNFLASH1 },
+    WeaponInfo { ammo: 0, up: S_CHAINUP, down: S_CHAINDOWN, ready: S_CHAIN, atk: S_CHAIN1, flash: S_CHAINFLASH1 },
+    WeaponInfo { ammo: 3, up: S_MISSILEUP, down: S_MISSILEDOWN, ready: S_MISSILE, atk: S_MISSILE1, flash: S_MISSILEFLASH1 },
+    WeaponInfo { ammo: 2, up: S_PLASMAUP, down: S_PLASMADOWN, ready: S_PLASMA, atk: S_PLASMA1, flash: S_PLASMAFLASH1 },
+    WeaponInfo { ammo: 2, up: S_BFGUP, down: S_BFGDOWN, ready: S_BFG, atk: S_BFG1, flash: S_BFGFLASH1 },
+    WeaponInfo { ammo: 5, up: S_SAWUP, down: S_SAWDOWN, ready: S_SAW, atk: S_SAW1, flash: 0 },
+    WeaponInfo { ammo: 1, up: S_DSGUNUP, down: S_DSGUNDOWN, ready: S_DSGUN, atk: S_DSGUN1, flash: S_DSGUNFLASH1 },
+]
+pub const MAXAMMO: [i32; 4] = [200, 50, 300, 50]
+pub const CLIPAMMO: [i32; 4] = [10, 4, 20, 1]
+
+/// Convert an index to the `u64` that slices take. A negative index becomes huge and traps.
+@inline(always)
+pub fn ix(a: i32) -> u64 { a.to_u32().to_u64() }
+
+@inline(always) @overflow(wrap)
+pub fn fixed_mul(a: i32, b: i32) -> i32 { ((a.to_i64() * b.to_i64()) >> 16).to_i32() }
+
+@inline @overflow(wrap)
+pub fn iabs(a: i32) -> i32 { if a < 0 { 0 - a } else { a } }
+
+@inline
+pub fn imin(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+
+@inline
+pub fn imax(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+@inline
+pub fn b2i(b: bool) -> i32 { if b { 1 } else { 0 } }
+
+@inline @overflow(wrap)
+pub fn fixed_div(a: i32, b: i32) -> i32 {
+    if (iabs(a) >> 14) >= iabs(b) {
+        return if (a ^ b) < 0 { MININT } else { MAXINT }
+    }
+    ((a.to_i64() << 16) / b.to_i64()).to_i32()
+}
+
+/// Sine of a full-range angle, as 16.16.
+@inline
+pub fn fsin(a: u32) -> i32 { FINESINE[(a >> ANGSHIFT).to_u64()] }
+
+@inline
+pub fn fcos(a: u32) -> i32 { FINESINE[(a >> ANGSHIFT).to_u64() + 2048] }
+
+@overflow(wrap)
+priv fn slope_div(num: u32, den: u32) -> u32 {
+    if den < 512 { return TANTOANGLE[2048] }
+    let ans = (num << 3) / (den >> 8)
+    TANTOANGLE[if ans <= 2048 { ans.to_u64() } else { 2048 }]
+}
+
+/// Angle of the vector `(x0, y0)`.
+@overflow(wrap)
+pub fn vec_to_angle(x0: i32, y0: i32) -> u32 {
+    let x = x0
+    let y = y0
+    if x == 0 && y == 0 { return 0 }
+    if x >= 0 {
+        if y >= 0 {
+            if x > y { return slope_div(y.to_u32(), x.to_u32()) }
+            return ANG90 - 1 - slope_div(x.to_u32(), y.to_u32())
+        }
+        y = 0 - y
+        if x > y { return 0 - slope_div(y.to_u32(), x.to_u32()) }
+        return ANG270 + slope_div(x.to_u32(), y.to_u32())
+    }
+    x = 0 - x
+    if y >= 0 {
+        if x > y { return ANG180 - 1 - slope_div(y.to_u32(), x.to_u32()) }
+        return ANG90 + slope_div(x.to_u32(), y.to_u32())
+    }
+    y = 0 - y
+    if x > y { return ANG180 + slope_div(y.to_u32(), x.to_u32()) }
+    ANG270 - 1 - slope_div(x.to_u32(), y.to_u32())
+}
+
+@inline @overflow(wrap)
+pub fn point_to_angle2(x1: i32, y1: i32, x2: i32, y2: i32) -> u32 { vec_to_angle(x2 - x1, y2 - y1) }
+
+@inline @overflow(wrap)
+pub fn approx_distance(dx0: i32, dy0: i32) -> i32 {
+    let dx = iabs(dx0)
+    let dy = iabs(dy0)
+    if dx < dy { dx + dy - (dx >> 1) } else { dx + dy - (dy >> 1) }
+}
+
+/// The deterministic game random number.
+@inline
+pub fn p_random(mut g: Game) -> i32 {
+    g.prndindex = (g.prndindex + 1) & 255
+    RNDTABLE[ix(g.prndindex)].to_i32()
+}
+
+/// `P_Random() - P_Random()`, first call first.
+@inline
+pub fn p_subrandom(mut g: Game) -> i32 {
+    let a = p_random(mut g)
+    a - p_random(mut g)
+}
+
+/// The cosmetic random number, which never affects play.
+pub fn m_random(mut g: Game) -> i32 {
+    g.rndindex = (g.rndindex + 1) & 255
+    RNDTABLE[ix(g.rndindex)].to_i32()
+}

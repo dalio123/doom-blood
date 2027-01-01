@@ -1,0 +1,153 @@
+/// Input handling and drawing a whole frame (d_main, and the input half of g_game).
+namespace doom
+
+pub struct Input {
+    keys: [bool; 256]
+    turnheld: i32 = 0
+    mousex: i32 = 0
+    /// Bit 0 left, bit 1 right, bit 2 middle.
+    buttons: i32 = 0
+    /// Weapon steps waiting from the mouse wheel.
+    wheel: i32 = 0
+    sensitivity: i32 = 5
+    alwaysrun: bool = false
+}
+
+pub fn input_new() -> Input { Input { keys: [false; 256] } }
+
+pub fn input_clear(mut g: Game) {
+    g.input.keys = [false; 256]
+    g.input.mousex = 0
+    g.input.buttons = 0
+    g.input.wheel = 0
+}
+
+/// Deliver a key press or release, using the original's key codes.
+pub fn key_event(mut g: Game, key: i32, down: bool) {
+    if key <= 0 || key > 255 { return }
+    if down && menu_key(mut g, key) { return }
+    if down && g.gameaction == GA_NOTHING && !g.singledemo && (g.demoplayback || g.gamestate == GS_DEMOSCREEN) {
+        let _ = menu_key(mut g, KEY_ESCAPE)
+        return
+    }
+    if g.gamestate == GS_LEVEL {
+        if down && !g.demoplayback { cheat_key(mut g, key) }
+        if am_key(mut g, key, down) { return }
+    }
+    if g.gamestate == GS_FINALE && down && finale_key(mut g) { return }
+    if !down { g.input.keys[ix(key)] = false; return }
+    if key == KEY_PAUSE { g.sendpause = true; return }
+    if key == KEY_ENTER && g.hud.line != "" { g.hud.counter = 140 }
+    g.input.keys[ix(key)] = true
+}
+
+/// Deliver mouse movement and the buttons now held.
+pub fn mouse_event(mut g: Game, dx: i32, buttons: i32, wheel: i32) {
+    let pressed = buttons & ~g.input.buttons
+    g.input.buttons = buttons
+    let menu = g.menuactive || g.menu.message != ""
+    if menu || g.gamestate == GS_DEMOSCREEN || g.demoplayback {
+        if (pressed & 1) != 0 { key_event(mut g, KEY_ENTER, true) } else if (pressed & 2) != 0 && menu { key_event(mut g, KEY_BACKSPACE, true) }
+        if wheel != 0 && menu { key_event(mut g, if wheel > 0 { KEY_UPARROW } else { KEY_DOWNARROW }, true) }
+        return
+    }
+    g.input.mousex += dx * (g.input.sensitivity + 5) / 10
+    g.input.wheel = wheel
+}
+
+/// The number key of the next owned weapon in a direction, or 0.
+priv fn wheel_weapon(g: Game, dir: i32) -> i32 {
+    let p = g.players[ix(g.consoleplayer)]
+    let slot = match p.readyweapon {
+        WP_CHAINSAW => 0
+        WP_SUPERSHOTGUN => 2
+        _ => p.readyweapon
+    }
+    for k in 1..7i32 {
+        let s = (slot + dir * k + 7) % 7
+        let am = WEAPONINFO[ix(s)].ammo
+        if p.weaponowned[ix(s)] != 0 && (am == AM_NOAMMO || p.ammo[ix(am)] > 0) { return s + 1 }
+    }
+    0
+}
+
+priv fn held(g: Game, key: i32) -> i32 { b2i(g.input.keys[ix(key)]) }
+
+/// Turn the held keys and mouse movement into this tic's command.
+pub fn build_ticcmd(mut g: Game) -> TicCmd {
+    let run = g.input.keys[ix(KEY_SHIFT)] != g.input.alwaysrun
+    let strafe = g.input.keys[ix(KEY_ALT)]
+    let turn = held(g, KEY_LEFTARROW) - held(g, KEY_RIGHTARROW)
+    g.input.turnheld = if turn != 0 { g.input.turnheld + 1 } else { 0 }
+    let rate = if g.input.turnheld < 6 { 320 } else if run { 1280 } else { 640 }
+    let fwd = if run { 50 } else { 25 }
+    let sidestep = if run { 40 } else { 24 }
+    let c = TicCmd {}
+    let side = imin(held(g, 'd') + held(g, '.'), 1) - imin(held(g, 'a') + held(g, ','), 1)
+    if strafe {
+        side = imax(imin(side - turn, 1), -1)
+        c.sidemove = g.input.mousex * 2
+    } else {
+        c.angleturn = turn * rate - g.input.mousex * 8
+    }
+    let ahead = imin(held(g, KEY_UPARROW) + held(g, 'w'), 1) - imin(held(g, KEY_DOWNARROW) + held(g, 's'), 1)
+    c.forwardmove = ahead * fwd
+    c.sidemove = imax(imin(c.sidemove + side * sidestep, 50), -50)
+    g.input.mousex = 0
+    if g.input.keys[ix(KEY_CTRL)] || (g.input.buttons & 1) != 0 { c.buttons |= BT_ATTACK }
+    if g.input.keys[32] || g.input.keys[ix('e')] || (g.input.buttons & 2) != 0 { c.buttons |= BT_USE }
+    let weapon: i32 = 0
+    for n in 1..9i32 {
+        if weapon == 0 && g.input.keys[ix(48 + n)] { weapon = n }
+    }
+    if g.input.wheel != 0 && g.gamestate == GS_LEVEL {
+        if weapon == 0 { weapon = wheel_weapon(g, if g.input.wheel > 0 { 1 } else { -1 }) }
+        g.input.wheel = 0
+    }
+    if weapon != 0 { c.buttons |= BT_CHANGE | ((weapon - 1) << BT_WEAPONSHIFT) }
+    if g.sendpause {
+        g.sendpause = false
+        c.buttons = BT_SPECIAL | BTS_PAUSE
+    }
+    c
+}
+
+/// Draw the current frame. True when the screen should melt from the previous one, which has
+/// then been saved in `wipe_old`.
+pub fn draw_frame(mut g: Game) -> bool {
+    if g.rend.setsizeneeded { execute_set_view_size(mut g) }
+    let wipe = g.gamestate != g.wipegamestate
+    if wipe { g.rend.wipe_old = g.rend.screen.clone() }
+    g.rend.palette = 0
+    match g.gamestate {
+        GS_LEVEL => {
+            g.rend.palette = player_palette(g)
+            if g.automapactive {
+                am_drawer(mut g)
+            } else {
+                draw_border(mut g)
+                render_view(mut g, g.consoleplayer)
+            }
+            if g.rend.viewheight != SCREENHEIGHT || g.automapactive { st_drawer(mut g) }
+            hu_drawer(mut g)
+        }
+        GS_INTERMISSION => wi_drawer(mut g)
+        GS_FINALE => finale_drawer(mut g)
+        _ => {
+            let page = g.pagename.clone()
+            draw_patch(mut g, 0, 0, page)
+        }
+    }
+    g.wipegamestate = g.gamestate
+    if g.paused { draw_patch(mut g, g.rend.windowx + (g.rend.scaledwidth - 68) / 2, if g.automapactive { 4 } else { g.rend.windowy + 4 }, "M_PAUSE") }
+    menu_drawer(mut g)
+    wipe
+}
+
+/// Color `i` as 0xRRGGBB, with the current palette and brightness.
+pub fn screen_color(g: Game, i: u64) -> u32 {
+    let at = ix(lump_pos(g.wad, "PLAYPAL") + g.rend.palette * 768) + i * 3
+    let c: u32 = 0
+    for k in 0..3u64 { c = (c << 8) | GAMMA[ix(g.rend.gamma * 256) + g.wad.pool[at + k].to_u64()].to_u32() }
+    c
+}

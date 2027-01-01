@@ -1,0 +1,63 @@
+/// Doom, ported to Blood from id Software's GPL source release.
+Package {
+    name: "doom"
+    version: "1.0.0"
+    entry: "doom.main"
+    ffi: Ffi {
+        symbols: [
+            "doom_*",
+            "GetModuleHandleW",
+            "GetProcAddress",
+            "GetModuleFileNameW",
+            "GetProcessHeap",
+            "HeapAlloc",
+            "RtlMoveMemory",
+            "memcpy",
+            "QueryPerformanceCounter",
+            "QueryPerformanceFrequency",
+            "Sleep",
+            "ExitProcess",
+            "SetProcessDPIAware",
+            "GetDpiForSystem",
+            "LoadCursorW",
+            "RegisterClassExW",
+            "CreateWindowExW",
+            "AdjustWindowRectEx",
+            "PeekMessageW",
+            "TranslateMessage",
+            "DispatchMessageW",
+            "IsWindow",
+            "DestroyWindow",
+            "GetForegroundWindow",
+            "SetForegroundWindow",
+            "GetClientRect",
+            "GetWindowRect",
+            "ClientToScreen",
+            "GetCursorPos",
+            "SetCursorPos",
+            "ShowCursor",
+            "SetWindowLongPtrW",
+            "SetWindowPos",
+            "MonitorFromWindow",
+            "GetMonitorInfoW",
+            "MessageBoxW",
+            "GetDC",
+            "ReleaseDC",
+            "GetStockObject",
+            "SetStretchBltMode",
+            "StretchDIBits",
+            "PatBlt",
+            "waveOutOpen",
+            "waveOutPrepareHeader",
+            "waveOutWrite",
+            "waveOutReset",
+            "waveOutClose",
+            "timeBeginPeriod",
+            "GetOpenFileNameW",
+        ]
+        windows: Link {
+            libs: ["user32", "gdi32", "winmm", "comdlg32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

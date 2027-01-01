@@ -1,0 +1,147 @@
+/// Saved games and settings.
+namespace doom
+
+priv const SAVEHEADER: str = "BLOODDOOM1"
+
+/// Settings kept between runs.
+@derive(std.Json)
+pub struct Config {
+    wad: str = ""
+    sound: i32 = 8
+    music: i32 = 8
+    mouse: i32 = 5
+    screensize: i32 = 10
+    lowdetail: bool = false
+    messages: bool = true
+    gamma: i32 = 0
+    fullscreen: bool = false
+    alwaysrun: bool = false
+}
+
+priv fn in_dir(dir: str, name: str) -> str { if dir == "" { name.clone() } else { std.path.join(dir, name) } }
+
+priv fn slot_path(dir: str, slot: i32) -> str { in_dir(dir, "doomsav$slot.dsg") }
+
+/// The name in a saved game file, or "" when it isn't one.
+pub fn slot_name(b: Vec<u8>) -> str {
+    let n = SAVEHEADER.len()
+    if b.len() < n + 2 { return "" }
+    for i in 0..n { if b[i] != SAVEHEADER.byte(i) { return "" } }
+    let name = ""
+    for i in (n + 1)..b.len() {
+        let c = b[i].to_i32()
+        if c < 32 || c > 95 || name.len() > 24 { break }
+        name = "$name${char_of(c)}"
+    }
+    name
+}
+
+/// Fill in the names on the load and save menus.
+pub fn read_slots(mut g: Game, dir: str) needs { std.sys.Fs } {
+    for i in 0..6i32 { g.menu.slots[ix(i)] = slot_name(std.sys.Fs.read(slot_path(dir, i)) ?? []) }
+}
+
+/// Something to tell saves for different WADs apart.
+priv fn wad_mark(g: Game) -> i32 { (g.wad.composed & 0xffffff) ^ (g.wad.lumps.len().to_i32() << 8) }
+
+/// The bytes of a saved game file for the level being played.
+pub fn save_bytes(mut g: Game, name: str) -> Vec<u8> {
+    let p = Packer {}
+    for v in [wad_mark(g), g.gameskill, g.gameepisode, g.gamemap] { p.words.push(v) }
+    pack_level(mut p, mut g)
+    let out = std.bytes.of_str("$SAVEHEADER\n$name\n")
+    for w in p.words {
+        for k in 0..4u32 { out.push(((w.to_u32() >> (k * 8)) & 255).to_u8()) }
+    }
+    out
+}
+
+/// Go to a saved game. False when it can't be used with this WAD.
+pub fn load_bytes(mut g: Game, b: Vec<u8>) -> bool {
+    if slot_name(b) == "" { return false }
+    let start: i32 = 0
+    let rows: i32 = 0
+    while rows < 2 {
+        if b[ix(start)] == 10 { rows += 1 }
+        start += 1
+    }
+    let p = Packer { loading: true }
+    while ix(start) + 4 <= b.len() {
+        p.words.push(rd32(b, start))
+        start += 4
+    }
+    if p.words.len() < 5 || p.words[0] != wad_mark(g) { return false }
+    p.at = 4
+    init_new(mut g, p.words[1], p.words[2], p.words[3])
+    if g.gamestate != GS_LEVEL { return false }
+    let counts = (g.sectors.len(), g.sides.len(), g.lines.len(), g.blocklinks.len())
+    pack_level(mut p, mut g)
+    if p.bad || p.at != p.words.len() || counts != (g.sectors.len(), g.sides.len(), g.lines.len(), g.blocklinks.len()) {
+        // The level is half replaced, so drop it.
+        start_title(mut g)
+        return false
+    }
+    // Searches mark sectors and lines with this counter, so it must be newer than the marks.
+    for k in g.sectors { g.validcount = imax(g.validcount, k.validcount + 1) }
+    for k in g.lines { g.validcount = imax(g.validcount, k.validcount + 1) }
+    g.usergame = true
+    true
+}
+
+/// Go to a saved game, or tell the player it can't be used.
+pub fn load_or_explain(mut g: Game, saved: Vec<u8>) {
+    if load_bytes(mut g, saved) { return }
+    if g.gamestate != GS_LEVEL { start_title(mut g) }
+    g.message = "that save doesn't fit this wad."
+}
+
+/// Do a load or save asked for by the menu. Call this between tics.
+pub fn run_files(mut g: Game, dir: str) needs { std.sys.Fs } {
+    if g.gameaction == GA_SAVEGAME {
+        g.gameaction = GA_NOTHING
+        let slot = g.menu.slot
+        let name = g.menu.slots[ix(slot)].clone()
+        let out = save_bytes(mut g, name)
+        let ok = try { std.sys.Fs.write(slot_path(dir, slot), out)?; true } catch { std.sys.IoError { .. } => false }
+        g.message = if ok { TXT_GGSAVED } else { "game not saved: can't write to the folder." }
+        read_slots(mut g, dir)
+    } else if g.gameaction == GA_LOADGAME {
+        g.gameaction = GA_NOTHING
+        let saved = std.sys.Fs.read(slot_path(dir, g.menu.slot)) ?? []
+        load_or_explain(mut g, saved)
+    }
+}
+
+pub fn read_config(dir: str) -> Config needs { std.sys.Fs } {
+    let b = std.sys.Fs.read(in_dir(dir, "doom.cfg")) ?? []
+    std.json.decode<Config>(std.bytes.to_str(b) ?? "") ?? Config {}
+}
+
+pub fn write_config(dir: str, c: Config) needs { std.sys.Fs } {
+    std.sys.Fs.write(in_dir(dir, "doom.cfg"), std.bytes.of_str("${std.json.encode(c)}\n")) ?? ()
+}
+
+/// Take over settings from the config file.
+pub fn use_config(mut g: Game, c: Config) {
+    g.snd.volume = imax(imin(c.sound, 15), 0)
+    g.mus.volume = imax(imin(c.music, 15), 0)
+    g.input.sensitivity = imax(imin(c.mouse, 9), 0)
+    g.rend.setblocks = imax(imin(c.screensize, 11), 3)
+    g.rend.lowdetail = c.lowdetail
+    g.rend.setsizeneeded = true
+    g.hud.show = c.messages
+    g.rend.gamma = imax(imin(c.gamma, 4), 0)
+    g.input.alwaysrun = c.alwaysrun
+}
+
+/// Record the current settings.
+pub fn keep_config(g: Game, mut c: Config) {
+    c.sound = g.snd.volume
+    c.music = g.mus.volume
+    c.mouse = g.input.sensitivity
+    c.screensize = g.rend.setblocks
+    c.lowdetail = g.rend.lowdetail
+    c.messages = g.hud.show
+    c.gamma = g.rend.gamma
+    c.alwaysrun = g.input.alwaysrun
+}

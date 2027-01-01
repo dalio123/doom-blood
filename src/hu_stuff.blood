@@ -1,0 +1,49 @@
+/// Heads-up messages and the level name on the automap (hu_stuff).
+namespace doom
+
+pub struct Hud {
+    font: Vec<i32> = []
+    line: str = ""
+    counter: i32 = 0
+    show: bool = true
+    /// Show the next message even with messages turned off.
+    force: bool = false
+}
+
+pub fn hud_init(mut g: Game) {
+    for c in 33..96i32 { g.hud.font.push(check_num(g.wad, "STCFN0$c")) }
+}
+
+pub fn hu_start(mut g: Game) {
+    g.hud.counter = 0
+    g.hud.force = false
+}
+
+pub fn hu_ticker(mut g: Game) {
+    if g.hud.counter > 0 { g.hud.counter -= 1 }
+    if (g.hud.show || g.hud.force) && g.message != "" {
+        g.hud.line = g.message.clone()
+        g.message = ""
+        g.hud.counter = 140
+        g.hud.force = false
+    }
+}
+
+pub fn level_title(g: Game) -> str {
+    let map = ix(g.gamemap - 1)
+    if g.gamemode != MODE_COMMERCIAL { return MAPNAMES1[ix((g.gameepisode - 1) * 9) + map] }
+    if map > 31 { return "" }
+    match g.mission {
+        1 => MAPNAMEST[map]
+        2 => MAPNAMESP[map]
+        _ => MAPNAMES2[map]
+    }
+}
+
+pub fn hu_drawer(mut g: Game) {
+    if g.hud.counter > 0 { draw_text(mut g, 0, 0, g.hud.line.clone()) }
+    if g.automapactive {
+        let y = 167 - patch_height(g, g.hud.font[0])
+        draw_text(mut g, 0, y, level_title(g))
+    }
+}

@@ -1,0 +1,507 @@
+/// The menus and message boxes (m_menu).
+namespace doom
+
+pub const KEY_RIGHTARROW: i32 = 0xae
+pub const KEY_LEFTARROW: i32 = 0xac
+pub const KEY_UPARROW: i32 = 0xad
+pub const KEY_DOWNARROW: i32 = 0xaf
+pub const KEY_ESCAPE: i32 = 27
+pub const KEY_ENTER: i32 = 13
+pub const KEY_TAB: i32 = 9
+pub const KEY_BACKSPACE: i32 = 127
+pub const KEY_PAUSE: i32 = 255
+pub const KEY_SHIFT: i32 = 0xb6
+pub const KEY_CTRL: i32 = 0x9d
+pub const KEY_ALT: i32 = 0xb8
+/// F1; F2 to F10 follow it.
+pub const KEY_F1: i32 = 0xbb
+pub const KEY_F11: i32 = 0xd7
+
+priv const MN_MAIN: i32 = 0
+priv const MN_EPISODE: i32 = 1
+priv const MN_SKILL: i32 = 2
+priv const MN_OPTIONS: i32 = 3
+priv const MN_READ1: i32 = 4
+priv const MN_READ2: i32 = 5
+priv const MN_SOUND: i32 = 6
+priv const MN_LOAD: i32 = 7
+priv const MN_SAVE: i32 = 8
+
+/// What a yes/no message does when answered.
+priv const ASK_NOTHING: i32 = 0
+priv const ASK_QUICKSAVE: i32 = 1
+priv const ASK_QUICKLOAD: i32 = 2
+priv const ASK_NIGHTMARE: i32 = 3
+priv const ASK_ENDGAME: i32 = 4
+priv const ASK_QUIT: i32 = 5
+
+/// `status`: 0 or -1 can't be picked, 1 is a choice, 2 is a slider.
+priv struct Item { status: i32, name: str, key: u8 }
+
+priv const MAIN_ITEMS: [Item; 6] = [Item { status: 1, name: "M_NGAME", key: 'n' }, Item { status: 1, name: "M_OPTION", key: 'o' }, Item { status: 1, name: "M_LOADG", key: 'l' }, Item { status: 1, name: "M_SAVEG", key: 's' }, Item { status: 1, name: "M_RDTHIS", key: 'r' }, Item { status: 1, name: "M_QUITG", key: 'q' }]
+priv const EPISODE_ITEMS: [Item; 4] = [Item { status: 1, name: "M_EPI1", key: 'k' }, Item { status: 1, name: "M_EPI2", key: 't' }, Item { status: 1, name: "M_EPI3", key: 'i' }, Item { status: 1, name: "M_EPI4", key: 't' }]
+priv const SKILL_ITEMS: [Item; 5] = [Item { status: 1, name: "M_JKILL", key: 'i' }, Item { status: 1, name: "M_ROUGH", key: 'h' }, Item { status: 1, name: "M_HURT", key: 'h' }, Item { status: 1, name: "M_ULTRA", key: 'u' }, Item { status: 1, name: "M_NMARE", key: 'n' }]
+priv const OPTION_ITEMS: [Item; 8] = [Item { status: 1, name: "M_ENDGAM", key: 'e' }, Item { status: 1, name: "M_MESSG", key: 'm' }, Item { status: 1, name: "M_DETAIL", key: 'g' }, Item { status: 2, name: "M_SCRNSZ", key: 's' }, Item { status: -1, name: "", key: 0 }, Item { status: 2, name: "M_MSENS", key: 'm' }, Item { status: -1, name: "", key: 0 }, Item { status: 1, name: "M_SVOL", key: 's' }]
+priv const SOUND_ITEMS: [Item; 4] = [Item { status: 2, name: "M_SFXVOL", key: 's' }, Item { status: -1, name: "", key: 0 }, Item { status: 2, name: "M_MUSVOL", key: 'm' }, Item { status: -1, name: "", key: 0 }]
+
+priv const QUIT1: [str; 7] = ["please don't leave, there's more\ndemons to toast!", "let's beat it -- this is turning\ninto a bloodbath!", "i wouldn't leave if i were you.\ndos is much worse.", "you're trying to say you like dos\nbetter than me, right?", "don't leave yet -- there's a\ndemon around that corner!", "ya know, next time you come in here\ni'm gonna toast ya.", "go ahead and leave. see if i care."]
+priv const QUIT2: [str; 7] = ["you want to quit?\nthen, thou hast lost an eighth!", "don't go now, there's a \ndimensional shambler waiting\nat the dos prompt!", "get outta here and go back\nto your boring programs.", "if i were your boss, i'd \n deathmatch ya in a minute!", "look, bud. you leave now\nand you forfeit your body count!", "just leave. when you come\nback, i'll be waiting with a bat.", "you're lucky i don't smack\nyou for thinking about leaving."]
+priv const QUITSOUNDS1: [i32; 8] = [SFX_PLDETH, SFX_DMPAIN, SFX_POPAIN, SFX_SLOP, SFX_TELEPT, SFX_POSIT1, SFX_POSIT3, SFX_SGTATK]
+priv const QUITSOUNDS2: [i32; 8] = [SFX_VILACT, SFX_GETPOW, SFX_BOSCUB, SFX_SLOP, SFX_SKESWG, SFX_KNTDTH, SFX_BSPACT, SFX_SGTATK]
+
+pub struct Menu {
+    current: i32 = 0
+    item: i32 = 0
+    laston: [i32; 9]
+    skull: i32 = 0
+    skulltics: i32 = 10
+    episode: i32 = 0
+    /// The six save names; empty means a free slot. The platform code fills these in.
+    slots: Vec<str>
+    slot: i32 = 0
+    typing: bool = false
+    oldname: str = ""
+    quickslot: i32 = -1
+    message: str = ""
+    ask: i32 = 0
+    needsinput: bool = false
+    wasactive: bool = false
+}
+
+pub fn menu_new() -> Menu {
+    Menu { laston: [0, 0, 2, 0, 0, 0, 0, 0, 0], slots: ["", "", "", "", "", ""] }
+}
+
+priv fn commercial(g: Game) -> bool { g.gamemode == MODE_COMMERCIAL }
+
+priv fn menu_items(g: Game, m: i32) -> i32 {
+    match m {
+        MN_MAIN => if commercial(g) { 5 } else { 6 }
+        MN_EPISODE => if g.gamemode == MODE_RETAIL { 4 } else { 3 }
+        MN_SKILL => 5
+        MN_OPTIONS => 8
+        MN_SOUND => 4
+        MN_READ1 | MN_READ2 => 1
+        _ => 6
+    }
+}
+
+/// Top left corner of a menu.
+priv fn menu_at(g: Game, m: i32) -> (i32, i32) {
+    match m {
+        MN_MAIN => (97, if commercial(g) { 72 } else { 64 })
+        MN_EPISODE | MN_SKILL => (48, 63)
+        MN_OPTIONS => (60, 37)
+        MN_READ1 => if commercial(g) { (330, 165) } else { (280, 185) }
+        MN_READ2 => (330, 175)
+        MN_SOUND => (80, 64)
+        _ => (80, 54)
+    }
+}
+
+/// The menu that Backspace returns to, or -1.
+priv fn menu_prev(g: Game, m: i32) -> i32 {
+    match m {
+        MN_MAIN => -1
+        MN_SKILL => if commercial(g) { MN_MAIN } else { MN_EPISODE }
+        MN_READ2 => if g.gamemode == MODE_RETAIL { -1 } else { MN_READ1 }
+        MN_SOUND => MN_OPTIONS
+        _ => MN_MAIN
+    }
+}
+
+priv fn menu_item(g: Game, m: i32, i: i32) -> Item {
+    match m {
+        MN_MAIN => MAIN_ITEMS[ix(if commercial(g) && i == 4 { 5 } else { i })]
+        MN_EPISODE => EPISODE_ITEMS[ix(i)]
+        MN_SKILL => SKILL_ITEMS[ix(i)]
+        MN_OPTIONS => OPTION_ITEMS[ix(i)]
+        MN_SOUND => SOUND_ITEMS[ix(i)]
+        MN_LOAD => Item { status: b2i(g.menu.slots[ix(i)] != ""), name: "", key: '1' + i.to_u8() }
+        MN_SAVE => Item { status: 1, name: "", key: '1' + i.to_u8() }
+        _ => Item { status: 1, name: "", key: 0 }
+    }
+}
+
+priv fn show_menu(mut g: Game, m: i32) {
+    g.menu.laston[ix(g.menu.current)] = g.menu.item
+    g.menu.current = m
+    g.menu.item = g.menu.laston[ix(m)]
+    g.menuactive = true
+}
+
+priv fn open_menu(mut g: Game) {
+    if !g.menuactive { show_menu(mut g, MN_MAIN) }
+}
+
+priv fn ask(mut g: Game, text: str, routine: i32) {
+    g.menu.wasactive = g.menuactive
+    g.menu.message = text.clone()
+    g.menu.ask = routine
+    g.menu.needsinput = routine != ASK_NOTHING
+    g.menuactive = true
+}
+
+/// Put a save name into one of the original's `%s` prompts.
+priv fn prompt(text: str, name: str) -> str {
+    for i in 0..text.len() {
+        if text.byte(i) == '%' { return "${text[0..i]}$name${text[i + 2..text.len()]}" }
+    }
+    text.clone()
+}
+
+priv fn save_to(mut g: Game, slot: i32) {
+    g.menu.slot = slot
+    g.gameaction = GA_SAVEGAME
+    g.menuactive = false
+    if g.menu.quickslot == -2 { g.menu.quickslot = slot }
+}
+
+priv fn load_from(mut g: Game, slot: i32) {
+    g.menu.slot = slot
+    g.gameaction = GA_LOADGAME
+    g.menuactive = false
+}
+
+priv fn answer(mut g: Game, key: i32) {
+    let routine = g.menu.ask
+    g.menuactive = g.menu.wasactive
+    g.menu.message = ""
+    if key == 'y' {
+        match routine {
+            ASK_QUICKSAVE => save_to(mut g, g.menu.quickslot)
+            ASK_QUICKLOAD => load_from(mut g, g.menu.quickslot)
+            ASK_NIGHTMARE => deferred_new(mut g, SK_NIGHTMARE, g.menu.episode + 1, 1)
+            ASK_ENDGAME => start_title(mut g)
+            ASK_QUIT => {
+                let i = ix((g.gametic >> 2) & 7)
+                sound_global(mut g, if commercial(g) { QUITSOUNDS2[i] } else { QUITSOUNDS1[i] })
+                g.quit = true
+            }
+            _ => {}
+        }
+    }
+    g.menuactive = false
+    if !g.quit { sound_global(mut g, SFX_SWTCHX) }
+}
+
+priv fn quit_prompt(mut g: Game) {
+    let i = ix(g.gametic % 7)
+    ask(mut g, "${if commercial(g) { QUIT2[i] } else { QUIT1[i] }}\n\n$TXT_DOSY", ASK_QUIT)
+}
+
+priv fn save_menu(mut g: Game) {
+    if !g.usergame { ask(mut g, TXT_SAVEDEAD, ASK_NOTHING); return }
+    if g.gamestate == GS_LEVEL { show_menu(mut g, MN_SAVE) }
+}
+
+priv fn quick_save(mut g: Game) {
+    if !g.usergame { sound_global(mut g, SFX_OOF); return }
+    if g.gamestate != GS_LEVEL { return }
+    if g.menu.quickslot < 0 {
+        show_menu(mut g, MN_SAVE)
+        g.menu.quickslot = -2
+        return
+    }
+    ask(mut g, prompt(TXT_QSPROMPT, g.menu.slots[ix(g.menu.quickslot)]), ASK_QUICKSAVE)
+}
+
+priv fn quick_load(mut g: Game) {
+    if g.menu.quickslot < 0 { ask(mut g, TXT_QSAVESPOT, ASK_NOTHING); return }
+    ask(mut g, prompt(TXT_QLPROMPT, g.menu.slots[ix(g.menu.quickslot)]), ASK_QUICKLOAD)
+}
+
+priv fn end_game(mut g: Game) {
+    if g.usergame { ask(mut g, TXT_ENDGAME, ASK_ENDGAME) } else { sound_global(mut g, SFX_OOF) }
+}
+
+priv fn toggle_messages(mut g: Game) {
+    g.hud.show = !g.hud.show
+    g.message = if g.hud.show { TXT_MSGON } else { TXT_MSGOFF }
+    g.hud.force = true
+}
+
+priv fn change_detail(mut g: Game) {
+    g.rend.lowdetail = !g.rend.lowdetail
+    g.rend.setsizeneeded = true
+    g.message = if g.rend.lowdetail { TXT_DETAILLO } else { TXT_DETAILHI }
+}
+
+priv fn change_size(mut g: Game, dir: i32) {
+    g.rend.setblocks = imax(imin(g.rend.setblocks + dir, 11), 3)
+    g.rend.setsizeneeded = true
+}
+
+/// Move a slider, `dir` being -1 or 1.
+priv fn slide(mut g: Game, dir: i32) {
+    match (g.menu.current, g.menu.item) {
+        (MN_OPTIONS, 3) => change_size(mut g, dir)
+        (MN_OPTIONS, 5) => { g.input.sensitivity = imax(imin(g.input.sensitivity + dir, 9), 0) }
+        (MN_SOUND, 0) => { g.snd.volume = imax(imin(g.snd.volume + dir, 15), 0) }
+        (MN_SOUND, 2) => { g.mus.volume = imax(imin(g.mus.volume + dir, 15), 0) }
+        _ => {}
+    }
+}
+
+priv fn pick_main(mut g: Game, item: i32) {
+    match item {
+        0 => show_menu(mut g, if commercial(g) { MN_SKILL } else { MN_EPISODE })
+        1 => show_menu(mut g, MN_OPTIONS)
+        2 => show_menu(mut g, MN_LOAD)
+        3 => save_menu(mut g)
+        4 => if commercial(g) { quit_prompt(mut g) } else { show_menu(mut g, if g.gamemode == MODE_RETAIL { MN_READ2 } else { MN_READ1 }) }
+        _ => quit_prompt(mut g)
+    }
+}
+
+priv fn pick(mut g: Game) {
+    let item = g.menu.item
+    match g.menu.current {
+        MN_MAIN => pick_main(mut g, item)
+        MN_EPISODE => {
+            if g.gamemode == MODE_SHAREWARE && item != 0 {
+                show_menu(mut g, MN_READ1)
+                ask(mut g, TXT_SWSTRING, ASK_NOTHING)
+                return
+            }
+            g.menu.episode = item
+            show_menu(mut g, MN_SKILL)
+        }
+        MN_SKILL => {
+            if item == SK_NIGHTMARE { ask(mut g, TXT_NIGHTMARE, ASK_NIGHTMARE); return }
+            deferred_new(mut g, item, (if commercial(g) { 0 } else { g.menu.episode }) + 1, 1)
+            g.menuactive = false
+        }
+        MN_OPTIONS => {
+            match item {
+                0 => end_game(mut g)
+                1 => toggle_messages(mut g)
+                2 => change_detail(mut g)
+                7 => show_menu(mut g, MN_SOUND)
+                _ => {}
+            }
+        }
+        MN_READ1 => show_menu(mut g, if commercial(g) { MN_MAIN } else { MN_READ2 })
+        MN_READ2 => show_menu(mut g, MN_MAIN)
+        MN_LOAD => load_from(mut g, item)
+        MN_SAVE => {
+            g.menu.typing = true
+            g.menu.slot = item
+            g.menu.oldname = g.menu.slots[ix(item)].clone()
+        }
+        _ => {}
+    }
+}
+
+/// Edit the name of the save being made.
+priv fn type_name(mut g: Game, key: i32) {
+    let s = ix(g.menu.slot)
+    let name = g.menu.slots[s].clone()
+    if key == KEY_BACKSPACE {
+        if name.len() > 0 { g.menu.slots[s] = name[0..name.len() - 1].clone() }
+    } else if key == KEY_ESCAPE {
+        g.menu.typing = false
+        g.menu.slots[s] = g.menu.oldname.clone()
+    } else if key == KEY_ENTER {
+        if name == "" { return }
+        g.menu.typing = false
+        save_to(mut g, g.menu.slot)
+    } else {
+        let up = if key >= 97 && key <= 122 { key - 32 } else { key }
+        if up >= 32 && up <= 95 && name.len() < 23 && text_width(g, name) < 176 { g.menu.slots[s] = "$name${char_of(up)}" }
+    }
+}
+
+/// The function keys. True when `key` is one of them.
+priv fn function_key(mut g: Game, key: i32) -> bool {
+    if key == KEY_F11 {
+        g.rend.gamma = (g.rend.gamma + 1) % 5
+        g.message = match g.rend.gamma {
+            0 => TXT_GAMMALVL0
+            1 => TXT_GAMMALVL1
+            2 => TXT_GAMMALVL2
+            3 => TXT_GAMMALVL3
+            _ => TXT_GAMMALVL4
+        }
+        return true
+    }
+    let n = key - KEY_F1
+    if n < 0 || n > 9 { return false }
+    sound_global(mut g, SFX_SWTCHN)
+    match n {
+        0 => show_menu(mut g, if g.gamemode == MODE_RETAIL { MN_READ2 } else { MN_READ1 })
+        1 => save_menu(mut g)
+        2 => show_menu(mut g, MN_LOAD)
+        3 => show_menu(mut g, MN_SOUND)
+        4 => change_detail(mut g)
+        5 => quick_save(mut g)
+        6 => end_game(mut g)
+        7 => toggle_messages(mut g)
+        8 => quick_load(mut g)
+        _ => quit_prompt(mut g)
+    }
+    true
+}
+
+priv fn move_cursor(mut g: Game, dir: i32) {
+    let n = menu_items(g, g.menu.current)
+    loop {
+        g.menu.item = (g.menu.item + dir + n) % n
+        if menu_item(g, g.menu.current, g.menu.item).status != -1 { break }
+    }
+    sound_global(mut g, SFX_PSTOP)
+}
+
+priv fn menu_enter(mut g: Game) {
+    let st = menu_item(g, g.menu.current, g.menu.item).status
+    if st == 2 {
+        slide(mut g, 1)
+        sound_global(mut g, SFX_STNMOV)
+    } else if st == 1 {
+        pick(mut g)
+        sound_global(mut g, SFX_PISTOL)
+    }
+}
+
+/// Handle a key press. True when the menu used it.
+pub fn menu_key(mut g: Game, key: i32) -> bool {
+    if g.menu.typing { type_name(mut g, key); return true }
+    if g.menu.message != "" {
+        if g.menu.needsinput && !(key == ' ' || key == 'n' || key == 'y' || key == KEY_ESCAPE) { return false }
+        answer(mut g, key)
+        return true
+    }
+    if !g.menuactive {
+        if (key == '-' || key == '=') && !g.automapactive {
+            change_size(mut g, if key == '=' { 1 } else { -1 })
+            sound_global(mut g, SFX_STNMOV)
+            return true
+        }
+        if function_key(mut g, key) { return true }
+        if key != KEY_ESCAPE { return false }
+        open_menu(mut g)
+        sound_global(mut g, SFX_SWTCHN)
+        return true
+    }
+    match key {
+        KEY_DOWNARROW => move_cursor(mut g, 1)
+        KEY_UPARROW => move_cursor(mut g, -1)
+        KEY_LEFTARROW | KEY_RIGHTARROW => {
+            if menu_item(g, g.menu.current, g.menu.item).status == 2 {
+                slide(mut g, if key == KEY_LEFTARROW { -1 } else { 1 })
+                sound_global(mut g, SFX_STNMOV)
+            }
+        }
+        KEY_ENTER => menu_enter(mut g)
+        KEY_ESCAPE => {
+            g.menu.laston[ix(g.menu.current)] = g.menu.item
+            g.menuactive = false
+            sound_global(mut g, SFX_SWTCHX)
+        }
+        KEY_BACKSPACE => {
+            let p = menu_prev(g, g.menu.current)
+            if p >= 0 {
+                show_menu(mut g, p)
+                sound_global(mut g, SFX_SWTCHN)
+            }
+        }
+        _ => {
+            let n = menu_items(g, g.menu.current)
+            for k in 1..(n + 1) {
+                let i = (g.menu.item + k) % n
+                if key > 0 && menu_item(g, g.menu.current, i).key.to_i32() == key {
+                    g.menu.item = i
+                    sound_global(mut g, SFX_PSTOP)
+                    return true
+                }
+            }
+            return false
+        }
+    }
+    true
+}
+
+pub fn menu_ticker(mut g: Game) {
+    g.menu.skulltics -= 1
+    if g.menu.skulltics <= 0 {
+        g.menu.skull ^= 1
+        g.menu.skulltics = 8
+    }
+}
+
+priv fn draw_thermo(mut g: Game, x: i32, y: i32, width: i32, dot: i32) {
+    draw_patch(mut g, x, y, "M_THERML")
+    for i in 0..width { draw_patch(mut g, x + 8 + i * 8, y, "M_THERMM") }
+    draw_patch(mut g, x + 8 + width * 8, y, "M_THERMR")
+    draw_patch(mut g, x + 8 + dot * 8, y, "M_THERMO")
+}
+
+priv fn draw_slots(mut g: Game, title: str) {
+    draw_patch(mut g, 72, 28, title)
+    for i in 0..6i32 {
+        let y = 54 + 16 * i
+        draw_patch(mut g, 72, y + 7, "M_LSLEFT")
+        for k in 0..24i32 { draw_patch(mut g, 80 + k * 8, y + 7, "M_LSCNTR") }
+        draw_patch(mut g, 272, y + 7, "M_LSRGHT")
+        let typing = g.menu.typing && g.menu.slot == i
+        let name = g.menu.slots[ix(i)].clone()
+        let text = if typing { "${name}_" } else if name == "" { TXT_EMPTYSTRING } else { name.clone() }
+        draw_text(mut g, 80, y, text)
+    }
+}
+
+priv fn draw_page(mut g: Game) {
+    match g.menu.current {
+        MN_MAIN => draw_patch(mut g, 94, 2, "M_DOOM")
+        MN_EPISODE => draw_patch(mut g, 54, 38, "M_EPISOD")
+        MN_SKILL => {
+            draw_patch(mut g, 96, 14, "M_NEWG")
+            draw_patch(mut g, 54, 38, "M_SKILL")
+        }
+        MN_OPTIONS => {
+            draw_patch(mut g, 108, 15, "M_OPTTTL")
+            draw_patch(mut g, 235, 69, if g.rend.lowdetail { "M_GDLOW" } else { "M_GDHIGH" })
+            draw_patch(mut g, 180, 53, if g.hud.show { "M_MSGON" } else { "M_MSGOFF" })
+            draw_thermo(mut g, 60, 133, 10, g.input.sensitivity)
+            draw_thermo(mut g, 60, 101, 9, g.rend.setblocks - 3)
+        }
+        MN_SOUND => {
+            draw_patch(mut g, 60, 38, "M_SVOL")
+            draw_thermo(mut g, 80, 80, 16, g.snd.volume)
+            draw_thermo(mut g, 80, 112, 16, g.mus.volume)
+        }
+        MN_READ1 => draw_patch(mut g, 0, 0, if commercial(g) { "HELP" } else { "HELP2" })
+        MN_READ2 => draw_patch(mut g, 0, 0, "HELP1")
+        MN_LOAD => draw_slots(mut g, "M_LOADG")
+        _ => draw_slots(mut g, "M_SAVEG")
+    }
+}
+
+priv fn draw_message(mut g: Game) {
+    let text = g.menu.message.clone()
+    let h = patch_height(g, g.hud.font[0])
+    let rows: i32 = 1
+    for i in 0..text.len() { rows += b2i(text.byte(i) == 10) }
+    let y = 100 - rows * h / 2
+    let start: u64 = 0
+    for i in 0..(text.len() + 1) {
+        if i < text.len() && text.byte(i) != 10 { continue }
+        let line = text[start..i]
+        draw_text(mut g, 160 - text_width(g, line) / 2, y, line)
+        y += h
+        start = i + 1
+    }
+}
+
+pub fn menu_drawer(mut g: Game) {
+    if g.menu.message != "" { draw_message(mut g); return }
+    if !g.menuactive { return }
+    draw_page(mut g)
+    let m = g.menu.current
+    let (x, y) = menu_at(g, m)
+    for i in 0..menu_items(g, m) {
+        let it = menu_item(g, m, i)
+        if it.name != "" { draw_patch(mut g, x, y + i * 16, it.name) }
+    }
+    draw_patch(mut g, x - 32, y - 5 + g.menu.item * 16, "M_SKULL${g.menu.skull + 1}")
+}

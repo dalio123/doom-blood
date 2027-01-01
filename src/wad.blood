@@ -1,0 +1,285 @@
+/// WAD directory, texture composition, flats and sprites.
+namespace doom
+
+@derive(Copy)
+pub struct Lump { name: u64, pos: i32, size: i32 }
+
+@derive(Copy)
+pub struct TexInfo { name: u64, width: i32, height: i32, mask: i32, first: i32 }
+
+@derive(Copy)
+pub struct SpriteFrame { rotate: i32, lump: [i32; 8], flip: [i32; 8] }
+
+@derive(Copy)
+pub struct SpriteDef { first: i32, count: i32 }
+
+/// All graphics data. `pool` holds every WAD file back to back, then the composed texture
+/// columns, so a texel is always one offset into one buffer.
+pub struct Wad {
+    pool: Vec<u8> = []
+    lumps: Vec<Lump> = []
+    index: Map<u64, i32>
+    textures: Vec<TexInfo> = []
+    texindex: Map<u64, i32>
+    /// Pool offset of each texture column, starting at `TexInfo.first`.
+    texcols: Vec<i32> = []
+    texheight: Vec<i32> = []
+    textrans: Vec<i32> = []
+    flattrans: Vec<i32> = []
+    firstflat: i32 = 0
+    numflats: i32 = 0
+    firstsprite: i32 = 0
+    spritewidth: Vec<i32> = []
+    spriteoffset: Vec<i32> = []
+    spritetopoffset: Vec<i32> = []
+    sprites: Vec<SpriteDef> = []
+    frames: Vec<SpriteFrame> = []
+    colormap: Vec<u8> = []
+    translation: Vec<u8> = []
+    /// Pool offset where composed texture columns begin.
+    composed: i32 = 0
+}
+
+/// A WAD that can't be used, with the reason to show the player.
+pub struct BadWad { why: str }
+
+pub fn wad_new() -> Wad { Wad { index: Map.new(), texindex: Map.new() } }
+
+@inline(always)
+pub fn rd16(b: Vec<u8>, p: i32) -> i32 {
+    let i = ix(p)
+    let v: u16 = b[i].to_u16() | (b[i + 1].to_u16() << 8)
+    v.to_i16().to_i32()
+}
+
+@inline(always)
+pub fn rdu16(b: Vec<u8>, p: i32) -> i32 { rd16(b, p) & 0xffff }
+
+@inline(always)
+pub fn rd32(b: Vec<u8>, p: i32) -> i32 {
+    let i = ix(p)
+    (b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)).to_i32()
+}
+
+/// Pack an 8-byte lump name into a `u64`, upper-cased and NUL-padded.
+pub fn name_at(b: Vec<u8>, p: i32) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 {
+        let c = b[ix(p) + i]
+        if c == 0 { break }
+        let u = if c >= 97 && c <= 122 { c - 32 } else { c }
+        v |= u.to_u64() << (i * 8)
+    }
+    v
+}
+
+pub fn name_of(s: str) -> u64 {
+    let v: u64 = 0
+    for i in 0..s.len() {
+        if i == 8 { break }
+        let c = s.byte(i)
+        let u = if c >= 97 && c <= 122 { c - 32 } else { c }
+        v |= u.to_u64() << (i * 8)
+    }
+    v
+}
+
+pub fn check_num(w: Wad, name: str) -> i32 { w.index.lookup(name_of(name)) ?? -1 }
+
+pub fn lump_num(w: Wad, name: str) -> i32 fails { BadWad } {
+    let n = check_num(w, name)
+    if n < 0 { fail BadWad { why: "The WAD has no $name lump." } }
+    n
+}
+
+/// Offset of a lump in the pool, or -1 when it doesn't exist.
+pub fn lump_pos(w: Wad, name: str) -> i32 {
+    let n = check_num(w, name)
+    if n < 0 { -1 } else { w.lumps[ix(n)].pos }
+}
+
+/// Append one WAD file. Later files override earlier lumps of the same name.
+pub fn wad_add(mut w: Wad, file: Vec<u8>) fails { BadWad } {
+    if file.len() < 12 || file[1] != 'W' || file[2] != 'A' || file[3] != 'D' { fail BadWad { why: "That file isn't a WAD." } }
+    if file.len() > 1_000_000_000 { fail BadWad { why: "That WAD is too large." } }
+    let base = w.pool.len().to_i32()
+    let size = file.len().to_i32()
+    let count = rd32(file, 4)
+    let dir = rd32(file, 8)
+    if count < 0 || dir < 0 || count > size / 16 || dir > size - count * 16 { fail BadWad { why: "The WAD directory is damaged." } }
+    for i in 0..count {
+        let e = dir + i * 16
+        let pos = rd32(file, e)
+        let len = rd32(file, e + 4)
+        if len < 0 || (len > 0 && (pos < 0 || pos > size - len)) { fail BadWad { why: "The WAD directory is damaged." } }
+        let name = name_at(file, e + 8)
+        w.index.insert(name, w.lumps.len().to_i32())
+        w.lumps.push(Lump { name, pos: base + pos, size: len })
+    }
+    w.pool.push_bytes(file[0..])
+}
+
+/// Build everything the renderer derives from the WAD.
+pub fn wad_init(mut w: Wad) fails { BadWad } {
+    init_textures(mut w)?
+    w.firstflat = lump_num(w, "F_START")? + 1
+    w.numflats = lump_num(w, "F_END")? - w.firstflat
+    for i in 0..(w.numflats + 1) { w.flattrans.push(i) }
+    init_sprites(mut w)?
+    let cm = lump_num(w, "COLORMAP")?
+    let l = w.lumps[ix(cm)]
+    if l.size < 34 * 256 { fail BadWad { why: "COLORMAP is too small." } }
+    w.colormap = w.pool.slice(ix(l.pos), ix(l.pos + 34 * 256))
+    // Player colours: green to indigo, brown and red.
+    for t in 0..3i32 {
+        for i in 0..256i32 {
+            let v = if i >= 0x70 && i <= 0x7f { (0x60 - t * 0x20) + (i & 15) } else { i }
+            w.translation.push(v.to_u8())
+        }
+    }
+}
+
+priv fn init_textures(mut w: Wad) fails { BadWad } {
+    let pn = w.lumps[ix(lump_num(w, "PNAMES")?)].pos
+    let patches: Vec<i32> = []
+    for i in 0..rd32(w.pool, pn) {
+        patches.push(w.index.lookup(name_at(w.pool, pn + 4 + i * 8)) ?? -1)
+    }
+    let comp: Vec<u8> = []
+    let base = w.pool.len().to_i32()
+    w.composed = base
+    let lists: Vec<i32> = [lump_num(w, "TEXTURE1")?]
+    let t2 = check_num(w, "TEXTURE2")
+    if t2 >= 0 { lists.push(t2) }
+    for ln in lists {
+        let lp = w.lumps[ix(ln)].pos
+        for i in 0..rd32(w.pool, lp) {
+            let t = lp + rd32(w.pool, lp + 4 + i * 4)
+            let name = name_at(w.pool, t)
+            let width = rd16(w.pool, t + 12)
+            let height = rd16(w.pool, t + 14)
+            let npatch = rd16(w.pool, t + 20)
+            let first = w.texcols.len().to_i32()
+            let counts: Vec<i32> = Vec.filled(ix(width), 0)
+            let ofs: Vec<i32> = Vec.filled(ix(width), 0)
+            for p in 0..npatch {
+                let m = t + 22 + p * 10
+                let lump = patches[ix(rd16(w.pool, m + 4))]
+                if lump < 0 { continue }
+                let real = w.lumps[ix(lump)].pos
+                let x1 = rd16(w.pool, m)
+                let x2 = imin(x1 + rd16(w.pool, real), width)
+                for x in imax(x1, 0)..imax(x2, imax(x1, 0)) {
+                    counts[ix(x)] += 1
+                    ofs[ix(x)] = real + rd32(w.pool, real + 8 + (x - x1) * 4) + 3
+                }
+            }
+            // Columns covered by one patch point into the WAD; the rest are composed.
+            for x in 0..width {
+                if counts[ix(x)] != 1 {
+                    ofs[ix(x)] = base + comp.len().to_i32()
+                    for _k in 0..height { comp.push(0) }
+                }
+            }
+            for p in 0..npatch {
+                let m = t + 22 + p * 10
+                let lump = patches[ix(rd16(w.pool, m + 4))]
+                if lump < 0 { continue }
+                let real = w.lumps[ix(lump)].pos
+                let x1 = rd16(w.pool, m)
+                let y1 = rd16(w.pool, m + 2)
+                let x2 = imin(x1 + rd16(w.pool, real), width)
+                for x in imax(x1, 0)..imax(x2, imax(x1, 0)) {
+                    if counts[ix(x)] == 1 { continue }
+                    let col = real + rd32(w.pool, real + 8 + (x - x1) * 4)
+                    let dst = ofs[ix(x)] - base
+                    while w.pool[ix(col)] != 255 {
+                        let len = w.pool[ix(col + 1)].to_i32()
+                        let top = y1 + w.pool[ix(col)].to_i32()
+                        // A post that starts above the texture is shortened, but still copied from
+                        // its first texel. That is a bug in the original which the maps rely on.
+                        let y0 = imax(top, 0)
+                        for k in 0..imin(len + imin(top, 0), height - y0) {
+                            comp[ix(dst + y0 + k)] = w.pool[ix(col + 3 + k)]
+                        }
+                        col += len + 4
+                    }
+                }
+            }
+            for x in 0..width { w.texcols.push(ofs[ix(x)]) }
+            let j: i32 = 1
+            while j * 2 <= width { j = j * 2 }
+            let n = w.textures.len().to_i32()
+            // The first texture of a name wins, as in the original linear search.
+            if !w.texindex.contains(name) { w.texindex.insert(name, n) }
+            w.textures.push(TexInfo { name, width, height, mask: j - 1, first })
+            w.texheight.push(height * 65536)
+            w.textrans.push(n)
+        }
+    }
+    w.pool.push_bytes(comp[0..])
+    // Short columns read up to 128 texels, so leave readable bytes after the last one.
+    for _i in 0..256i32 { w.pool.push(0) }
+}
+
+/// Pool offset of a texture column.
+@inline
+pub fn get_column(w: Wad, tex: i32, col: i32) -> i32 {
+    let t = w.textures[ix(tex)]
+    w.texcols[ix(t.first + (col & t.mask))]
+}
+
+pub fn check_texture(w: Wad, name: u64) -> i32 {
+    if (name & 255) == 45 { return 0 }
+    w.texindex.lookup(name) ?? -1
+}
+
+/// Unknown textures draw as texture 0 (nothing) instead of stopping the game.
+pub fn texture_num(w: Wad, name: u64) -> i32 { imax(check_texture(w, name), 0) }
+
+pub fn flat_num(w: Wad, name: u64) -> i32 {
+    let n = w.index.lookup(name) ?? -1
+    if n < w.firstflat || n >= w.firstflat + w.numflats { 0 } else { n - w.firstflat }
+}
+
+priv fn install_sprite(mut f: [SpriteFrame; 29], frame: i32, rot: i32, lump: i32, flip: i32) -> bool {
+    if frame < 0 || frame >= 29 || rot < 0 || rot > 8 { return false }
+    if rot == 0 {
+        f[ix(frame)] = SpriteFrame { rotate: 0, lump: [lump; 8], flip: [flip; 8] }
+    } else {
+        f[ix(frame)].rotate = 1
+        f[ix(frame)].lump[ix(rot - 1)] = lump
+        f[ix(frame)].flip[ix(rot - 1)] = flip
+    }
+    true
+}
+
+priv fn init_sprites(mut w: Wad) fails { BadWad } {
+    let start = lump_num(w, "S_START")? + 1
+    let end = lump_num(w, "S_END")?
+    w.firstsprite = start
+    for l in start..end {
+        let p = w.lumps[ix(l)]
+        let ok = p.size >= 8
+        w.spritewidth.push(if ok { rd16(w.pool, p.pos) * 65536 } else { 0 })
+        w.spriteoffset.push(if ok { rd16(w.pool, p.pos + 4) * 65536 } else { 0 })
+        w.spritetopoffset.push(if ok { rd16(w.pool, p.pos + 6) * 65536 } else { 0 })
+    }
+    for name in SPRNAMES {
+        let want = name_of(name)
+        let tmp: [SpriteFrame; 29] = [SpriteFrame { rotate: -1, lump: [-1; 8], flip: [0; 8] }; 29]
+        let maxframe: i32 = -1
+        for l in start..end {
+            let n = w.lumps[ix(l)].name
+            if (n & 0xffffffff) != want { continue }
+            let f1 = ((n >> 32) & 255).to_i32() - 65
+            if install_sprite(mut tmp, f1, ((n >> 40) & 255).to_i32() - 48, l - start, 0) { maxframe = imax(maxframe, f1) }
+            if ((n >> 48) & 255) != 0 {
+                let f2 = ((n >> 48) & 255).to_i32() - 65
+                if install_sprite(mut tmp, f2, ((n >> 56) & 255).to_i32() - 48, l - start, 1) { maxframe = imax(maxframe, f2) }
+            }
+        }
+        w.sprites.push(SpriteDef { first: w.frames.len().to_i32(), count: maxframe + 1 })
+        for i in 0..(maxframe + 1) { w.frames.push(tmp[ix(i)]) }
+    }
+}

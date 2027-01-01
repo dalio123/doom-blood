@@ -1,0 +1,47 @@
+namespace doom
+
+test "wide text survives a round trip" {
+    for s in ["C:\\Games\\DOOM.WAD", "Spiel für Zoë", "ドゥーム 😈"] { assert narrow(wide(s)[0..]) == s }
+}
+
+test "packing restores what it saved" {
+    let p = Packer {}
+    let a: i32 = -5
+    let b: u32 = 0xfffffff0
+    let c = true
+    let d: Vec<i32> = [3, -1, 7]
+    pack_i32(mut p, mut a)
+    pack_u32(mut p, mut b)
+    pack_bool(mut p, mut c)
+    pack_ints(mut p, mut d)
+    let q = Packer { words: p.words.clone(), loading: true }
+    let a2: i32 = 0
+    let b2: u32 = 0
+    let c2 = false
+    let d2: Vec<i32> = []
+    pack_i32(mut q, mut a2)
+    pack_u32(mut q, mut b2)
+    pack_bool(mut q, mut c2)
+    pack_ints(mut q, mut d2)
+    assert a2 == -5 && b2 == 0xfffffff0 && c2 && d2 == d
+    assert !q.bad
+    pack_i32(mut q, mut a2)
+    assert q.bad
+}
+
+test "an idle music chip is silent" {
+    let o = opl_new()
+    for _i in 0..1000i32 { assert opl_sample(mut o) == 0 }
+}
+
+test "windows keys map to the original key codes" {
+    assert key_from_vk(0x57) == 'w'
+    assert key_from_vk(0x70) == KEY_F1
+    assert key_from_vk(0x25) == KEY_LEFTARROW
+    assert key_from_vk(0xff) == 0
+}
+
+test "a file that isn't a WAD is refused" {
+    let refused = try { let _ = game_new([std.bytes.of_str("junk")])?; false } catch { BadWad { .. } => true }
+    assert refused
+}

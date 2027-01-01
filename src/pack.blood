@@ -1,0 +1,319 @@
+/// Reading and writing game state as a list of numbers. Each function works in both
+/// directions, so what is saved and what is loaded can't drift apart.
+namespace doom
+
+pub struct Packer {
+    words: Vec<i32> = []
+    at: u64 = 0
+    loading: bool = false
+    /// Set when a file ends early or holds an impossible length.
+    bad: bool = false
+}
+
+pub fn pack_i32(mut p: Packer, mut v: i32) {
+    if !p.loading { p.words.push(v); return }
+    if p.at >= p.words.len() { p.bad = true; return }
+    v = p.words[p.at]
+    p.at += 1
+}
+
+pub fn pack_u32(mut p: Packer, mut v: u32) {
+    let w = v.to_i32()
+    pack_i32(mut p, mut w)
+    v = w.to_u32()
+}
+
+pub fn pack_bool(mut p: Packer, mut v: bool) {
+    let w = b2i(v)
+    pack_i32(mut p, mut w)
+    v = w != 0
+}
+
+/// The length of a list. When loading, this is the length to resize to.
+pub fn pack_len(mut p: Packer, len: u64) -> u64 {
+    let w = len.to_i32()
+    pack_i32(mut p, mut w)
+    if w < 0 || w > 1000000 { p.bad = true; return 0 }
+    w.to_u64()
+}
+
+pub fn pack_ints(mut p: Packer, mut v: Vec<i32>) {
+    let n = pack_len(mut p, v.len())
+    if p.loading { v = Vec.filled(n, 0) }
+    for i in 0..n { pack_i32(mut p, mut v[i]) }
+}
+
+priv fn pack_map_thing(mut p: Packer, mut v: MapThing) {
+    pack_i32(mut p, mut v.x)
+    pack_i32(mut p, mut v.y)
+    pack_i32(mut p, mut v.angle)
+    pack_i32(mut p, mut v.kind)
+    pack_i32(mut p, mut v.options)
+}
+
+priv fn pack_tic_cmd(mut p: Packer, mut v: TicCmd) {
+    pack_i32(mut p, mut v.forwardmove)
+    pack_i32(mut p, mut v.sidemove)
+    pack_i32(mut p, mut v.angleturn)
+    pack_i32(mut p, mut v.buttons)
+}
+
+priv fn pack_psp_def(mut p: Packer, mut v: PspDef) {
+    pack_i32(mut p, mut v.state)
+    pack_i32(mut p, mut v.tics)
+    pack_i32(mut p, mut v.sx)
+    pack_i32(mut p, mut v.sy)
+}
+
+priv fn pack_thinker(mut p: Packer, mut v: Thinker) {
+    pack_i32(mut p, mut v.func)
+    pack_i32(mut p, mut v.data)
+    pack_i32(mut p, mut v.next)
+    pack_i32(mut p, mut v.prev)
+}
+
+priv fn pack_mobj(mut p: Packer, mut v: Mobj) {
+    pack_i32(mut p, mut v.th)
+    pack_i32(mut p, mut v.x)
+    pack_i32(mut p, mut v.y)
+    pack_i32(mut p, mut v.z)
+    pack_i32(mut p, mut v.snext)
+    pack_i32(mut p, mut v.sprev)
+    pack_u32(mut p, mut v.angle)
+    pack_i32(mut p, mut v.sprite)
+    pack_i32(mut p, mut v.frame)
+    pack_i32(mut p, mut v.bnext)
+    pack_i32(mut p, mut v.bprev)
+    pack_i32(mut p, mut v.subsector)
+    pack_i32(mut p, mut v.floorz)
+    pack_i32(mut p, mut v.ceilingz)
+    pack_i32(mut p, mut v.radius)
+    pack_i32(mut p, mut v.height)
+    pack_i32(mut p, mut v.momx)
+    pack_i32(mut p, mut v.momy)
+    pack_i32(mut p, mut v.momz)
+    pack_i32(mut p, mut v.kind)
+    pack_i32(mut p, mut v.tics)
+    pack_i32(mut p, mut v.state)
+    pack_i32(mut p, mut v.flags)
+    pack_i32(mut p, mut v.health)
+    pack_i32(mut p, mut v.movedir)
+    pack_i32(mut p, mut v.movecount)
+    pack_i32(mut p, mut v.target)
+    pack_i32(mut p, mut v.reactiontime)
+    pack_i32(mut p, mut v.threshold)
+    pack_i32(mut p, mut v.player)
+    pack_i32(mut p, mut v.lastlook)
+    pack_map_thing(mut p, mut v.spawnpoint)
+    pack_i32(mut p, mut v.tracer)
+}
+
+priv fn pack_sector(mut p: Packer, mut v: Sector) {
+    pack_i32(mut p, mut v.floorheight)
+    pack_i32(mut p, mut v.ceilingheight)
+    pack_i32(mut p, mut v.floorpic)
+    pack_i32(mut p, mut v.ceilingpic)
+    pack_i32(mut p, mut v.lightlevel)
+    pack_i32(mut p, mut v.special)
+    pack_i32(mut p, mut v.tag)
+    pack_i32(mut p, mut v.soundtraversed)
+    pack_i32(mut p, mut v.soundtarget)
+    for i in 0..4u64 { pack_i32(mut p, mut v.blockbox[i]) }
+    pack_i32(mut p, mut v.soundx)
+    pack_i32(mut p, mut v.soundy)
+    pack_i32(mut p, mut v.validcount)
+    pack_i32(mut p, mut v.thinglist)
+    pack_i32(mut p, mut v.specialdata)
+    pack_i32(mut p, mut v.linecount)
+    pack_i32(mut p, mut v.linestart)
+}
+
+priv fn pack_side(mut p: Packer, mut v: Side) {
+    pack_i32(mut p, mut v.textureoffset)
+    pack_i32(mut p, mut v.rowoffset)
+    pack_i32(mut p, mut v.toptexture)
+    pack_i32(mut p, mut v.bottomtexture)
+    pack_i32(mut p, mut v.midtexture)
+    pack_i32(mut p, mut v.sector)
+}
+
+priv fn pack_line(mut p: Packer, mut v: Line) {
+    pack_i32(mut p, mut v.v1)
+    pack_i32(mut p, mut v.v2)
+    pack_i32(mut p, mut v.dx)
+    pack_i32(mut p, mut v.dy)
+    pack_i32(mut p, mut v.flags)
+    pack_i32(mut p, mut v.special)
+    pack_i32(mut p, mut v.tag)
+    pack_i32(mut p, mut v.side0)
+    pack_i32(mut p, mut v.side1)
+    for i in 0..4u64 { pack_i32(mut p, mut v.bbox[i]) }
+    pack_i32(mut p, mut v.slopetype)
+    pack_i32(mut p, mut v.front)
+    pack_i32(mut p, mut v.back)
+    pack_i32(mut p, mut v.validcount)
+}
+
+priv fn pack_player(mut p: Packer, mut v: Player) {
+    pack_i32(mut p, mut v.mo)
+    pack_i32(mut p, mut v.playerstate)
+    pack_tic_cmd(mut p, mut v.cmd)
+    pack_i32(mut p, mut v.viewz)
+    pack_i32(mut p, mut v.viewheight)
+    pack_i32(mut p, mut v.deltaviewheight)
+    pack_i32(mut p, mut v.bob)
+    pack_i32(mut p, mut v.health)
+    pack_i32(mut p, mut v.armorpoints)
+    pack_i32(mut p, mut v.armortype)
+    for i in 0..6u64 { pack_i32(mut p, mut v.powers[i]) }
+    for i in 0..6u64 { pack_i32(mut p, mut v.cards[i]) }
+    pack_bool(mut p, mut v.backpack)
+    for i in 0..4u64 { pack_i32(mut p, mut v.frags[i]) }
+    pack_i32(mut p, mut v.readyweapon)
+    pack_i32(mut p, mut v.pendingweapon)
+    for i in 0..9u64 { pack_i32(mut p, mut v.weaponowned[i]) }
+    for i in 0..4u64 { pack_i32(mut p, mut v.ammo[i]) }
+    for i in 0..4u64 { pack_i32(mut p, mut v.maxammo[i]) }
+    pack_bool(mut p, mut v.attackdown)
+    pack_bool(mut p, mut v.usedown)
+    pack_i32(mut p, mut v.cheats)
+    pack_i32(mut p, mut v.refire)
+    pack_i32(mut p, mut v.killcount)
+    pack_i32(mut p, mut v.itemcount)
+    pack_i32(mut p, mut v.secretcount)
+    pack_i32(mut p, mut v.damagecount)
+    pack_i32(mut p, mut v.bonuscount)
+    pack_i32(mut p, mut v.attacker)
+    pack_i32(mut p, mut v.extralight)
+    pack_i32(mut p, mut v.fixedcolormap)
+    for i in 0..2u64 { pack_psp_def(mut p, mut v.psprites[i]) }
+    pack_bool(mut p, mut v.didsecret)
+}
+
+priv fn pack_door(mut p: Packer, mut v: Door) {
+    pack_i32(mut p, mut v.th)
+    pack_i32(mut p, mut v.sector)
+    pack_i32(mut p, mut v.kind)
+    pack_i32(mut p, mut v.topheight)
+    pack_i32(mut p, mut v.speed)
+    pack_i32(mut p, mut v.direction)
+    pack_i32(mut p, mut v.topwait)
+    pack_i32(mut p, mut v.topcountdown)
+}
+
+priv fn pack_plat(mut p: Packer, mut v: Plat) {
+    pack_i32(mut p, mut v.th)
+    pack_i32(mut p, mut v.sector)
+    pack_i32(mut p, mut v.kind)
+    pack_i32(mut p, mut v.speed)
+    pack_i32(mut p, mut v.low)
+    pack_i32(mut p, mut v.high)
+    pack_i32(mut p, mut v.wait)
+    pack_i32(mut p, mut v.count)
+    pack_i32(mut p, mut v.status)
+    pack_i32(mut p, mut v.oldstatus)
+    pack_i32(mut p, mut v.tag)
+    pack_bool(mut p, mut v.active)
+}
+
+priv fn pack_ceiling(mut p: Packer, mut v: Ceiling) {
+    pack_i32(mut p, mut v.th)
+    pack_i32(mut p, mut v.sector)
+    pack_i32(mut p, mut v.kind)
+    pack_i32(mut p, mut v.bottomheight)
+    pack_i32(mut p, mut v.topheight)
+    pack_i32(mut p, mut v.speed)
+    pack_bool(mut p, mut v.crush)
+    pack_i32(mut p, mut v.direction)
+    pack_i32(mut p, mut v.tag)
+    pack_i32(mut p, mut v.olddirection)
+    pack_bool(mut p, mut v.active)
+}
+
+priv fn pack_floor(mut p: Packer, mut v: Floor) {
+    pack_i32(mut p, mut v.th)
+    pack_i32(mut p, mut v.sector)
+    pack_i32(mut p, mut v.kind)
+    pack_bool(mut p, mut v.crush)
+    pack_i32(mut p, mut v.direction)
+    pack_i32(mut p, mut v.newspecial)
+    pack_i32(mut p, mut v.texture)
+    pack_i32(mut p, mut v.dest)
+    pack_i32(mut p, mut v.speed)
+}
+
+priv fn pack_light(mut p: Packer, mut v: Light) {
+    pack_i32(mut p, mut v.th)
+    pack_i32(mut p, mut v.sector)
+    pack_i32(mut p, mut v.count)
+    pack_i32(mut p, mut v.maxlight)
+    pack_i32(mut p, mut v.minlight)
+    pack_i32(mut p, mut v.up)
+    pack_i32(mut p, mut v.down)
+}
+
+priv fn pack_button(mut p: Packer, mut v: Button) {
+    pack_i32(mut p, mut v.line)
+    pack_i32(mut p, mut v.place)
+    pack_i32(mut p, mut v.texture)
+    pack_i32(mut p, mut v.timer)
+}
+
+/// Everything a level needs beyond what the WAD provides.
+pub fn pack_level(mut p: Packer, mut g: Game) {
+    for i in 0..4u64 {
+        pack_bool(mut p, mut g.playeringame[i])
+        pack_player(mut p, mut g.players[i])
+    }
+    pack_i32(mut p, mut g.leveltime)
+    pack_i32(mut p, mut g.totalkills)
+    pack_i32(mut p, mut g.totalitems)
+    pack_i32(mut p, mut g.totalsecret)
+    pack_i32(mut p, mut g.prndindex)
+    pack_i32(mut p, mut g.rndindex)
+    pack_i32(mut p, mut g.iquehead)
+    pack_i32(mut p, mut g.iquetail)
+    pack_i32(mut p, mut g.bodyqueslot)
+    pack_i32(mut p, mut g.braintargeton)
+    pack_bool(mut p, mut g.braineasy)
+    pack_ints(mut p, mut g.blocklinks)
+    pack_ints(mut p, mut g.braintargets)
+    for i in 0..32u64 { pack_i32(mut p, mut g.bodyque[i]) }
+    for i in 0..128u64 {
+        pack_map_thing(mut p, mut g.respawnque[i])
+        pack_i32(mut p, mut g.respawntime[i])
+    }
+    let n_sectors = pack_len(mut p, g.sectors.len())
+    if p.loading { g.sectors = Vec.filled(n_sectors, Sector { floorheight: 0, ceilingheight: 0, floorpic: 0, ceilingpic: 0, lightlevel: 0, special: 0, tag: 0, soundtraversed: 0, soundtarget: 0, blockbox: [0; 4], soundx: 0, soundy: 0, validcount: 0, thinglist: 0, specialdata: 0, linecount: 0, linestart: 0 }) }
+    for i in 0..n_sectors { pack_sector(mut p, mut g.sectors[i]) }
+    let n_sides = pack_len(mut p, g.sides.len())
+    if p.loading { g.sides = Vec.filled(n_sides, Side { textureoffset: 0, rowoffset: 0, toptexture: 0, bottomtexture: 0, midtexture: 0, sector: 0 }) }
+    for i in 0..n_sides { pack_side(mut p, mut g.sides[i]) }
+    let n_lines = pack_len(mut p, g.lines.len())
+    if p.loading { g.lines = Vec.filled(n_lines, Line { v1: 0, v2: 0, dx: 0, dy: 0, flags: 0, special: 0, tag: 0, side0: 0, side1: 0, bbox: [0; 4], slopetype: 0, front: 0, back: 0, validcount: 0 }) }
+    for i in 0..n_lines { pack_line(mut p, mut g.lines[i]) }
+    let n_thinkers = pack_len(mut p, g.thinkers.len())
+    if p.loading { g.thinkers = Vec.filled(n_thinkers, Thinker { func: 0, data: 0, next: 0, prev: 0 }) }
+    for i in 0..n_thinkers { pack_thinker(mut p, mut g.thinkers[i]) }
+    let n_mobjs = pack_len(mut p, g.mobjs.len())
+    if p.loading { g.mobjs = Vec.filled(n_mobjs, Mobj { th: 0, x: 0, y: 0, z: 0, snext: 0, sprev: 0, angle: 0, sprite: 0, frame: 0, bnext: 0, bprev: 0, subsector: 0, floorz: 0, ceilingz: 0, radius: 0, height: 0, momx: 0, momy: 0, momz: 0, kind: 0, tics: 0, state: 0, flags: 0, health: 0, movedir: 0, movecount: 0, target: 0, reactiontime: 0, threshold: 0, player: 0, lastlook: 0, spawnpoint: MapThing {}, tracer: 0 }) }
+    for i in 0..n_mobjs { pack_mobj(mut p, mut g.mobjs[i]) }
+    let n_doors = pack_len(mut p, g.doors.len())
+    if p.loading { g.doors = Vec.filled(n_doors, Door { th: 0, sector: 0, kind: 0, topheight: 0, speed: 0, direction: 0, topwait: 0, topcountdown: 0 }) }
+    for i in 0..n_doors { pack_door(mut p, mut g.doors[i]) }
+    let n_plats = pack_len(mut p, g.plats.len())
+    if p.loading { g.plats = Vec.filled(n_plats, Plat { th: 0, sector: 0, kind: 0, speed: 0, low: 0, high: 0, wait: 0, count: 0, status: 0, oldstatus: 0, tag: 0, active: false }) }
+    for i in 0..n_plats { pack_plat(mut p, mut g.plats[i]) }
+    let n_ceilings = pack_len(mut p, g.ceilings.len())
+    if p.loading { g.ceilings = Vec.filled(n_ceilings, Ceiling { th: 0, sector: 0, kind: 0, bottomheight: 0, topheight: 0, speed: 0, crush: false, direction: 0, tag: 0, olddirection: 0, active: false }) }
+    for i in 0..n_ceilings { pack_ceiling(mut p, mut g.ceilings[i]) }
+    let n_floors = pack_len(mut p, g.floors.len())
+    if p.loading { g.floors = Vec.filled(n_floors, Floor { th: 0, sector: 0, kind: 0, crush: false, direction: 0, newspecial: 0, texture: 0, dest: 0, speed: 0 }) }
+    for i in 0..n_floors { pack_floor(mut p, mut g.floors[i]) }
+    let n_lights = pack_len(mut p, g.lights.len())
+    if p.loading { g.lights = Vec.filled(n_lights, Light { th: 0, sector: 0, count: 0, maxlight: 0, minlight: 0, up: 0, down: 0 }) }
+    for i in 0..n_lights { pack_light(mut p, mut g.lights[i]) }
+    let n_buttons = pack_len(mut p, g.buttons.len())
+    if p.loading { g.buttons = Vec.filled(n_buttons, Button { line: 0, place: 0, texture: 0, timer: 0 }) }
+    for i in 0..n_buttons { pack_button(mut p, mut g.buttons[i]) }
+}

@@ -1,0 +1,619 @@
+/// The whole game state, and the game flow around levels (g_game, d_main).
+namespace doom
+
+/// Everything the C version kept in globals.
+pub struct Game {
+    wad: Wad
+    states: Vec<StateDef> = []
+    info: Vec<MobjInfo> = []
+    gamemode: i32 = 0
+    /// Doom II's data set: 0 Doom II, 1 TNT: Evilution, 2 The Plutonia Experiment.
+    mission: i32 = 0
+
+    // Flow
+    gameaction: i32 = 0
+    gamestate: i32 = 3
+    wipegamestate: i32 = -1
+    gameskill: i32 = 2
+    gameepisode: i32 = 1
+    gamemap: i32 = 1
+    gametic: i32 = 0
+    leveltime: i32 = 0
+    paused: bool = false
+    usergame: bool = false
+    viewactive: bool = false
+    netgame: bool = false
+    deathmatch: i32 = 0
+    respawnmonsters: bool = false
+    respawnparm: bool = false
+    fastparm: bool = false
+    nomonsters: bool = false
+    fastmonsters: bool = false
+    secretexit: bool = false
+    sendpause: bool = false
+    quit: bool = false
+    d_skill: i32 = 2
+    d_episode: i32 = 1
+    d_map: i32 = 1
+    demoname: str = ""
+    demo_p: i32 = 0
+    demoend: i32 = 0
+    demoplayback: bool = false
+    singledemo: bool = false
+    advancedemo: bool = false
+    demosequence: i32 = -1
+    pagetic: i32 = 0
+    pagename: str = "TITLEPIC"
+    message: str = ""
+
+    // Players
+    playeringame: [bool; 4] = [false; 4]
+    players: [Player; 4]
+    consoleplayer: i32 = 0
+    playerstarts: [MapThing; 4]
+    dmstarts: Vec<MapThing> = []
+    bodyque: [i32; 32] = [-1; 32]
+    bodyqueslot: i32 = 0
+    onground: bool = false
+    bulletslope: i32 = 0
+
+    prndindex: i32 = 0
+    rndindex: i32 = 0
+
+    // Level
+    vertexes: Vec<Vertex> = []
+    sectors: Vec<Sector> = []
+    sides: Vec<Side> = []
+    lines: Vec<Line> = []
+    nodes: Vec<Node> = []
+    segs: Vec<Seg> = []
+    subsectors: Vec<Subsector> = []
+    sectorlines: Vec<i32> = []
+    blockmap: Vec<i32> = []
+    blocklinks: Vec<i32> = []
+    reject: Vec<u8> = []
+    bmaporgx: i32 = 0
+    bmaporgy: i32 = 0
+    bmapwidth: i32 = 0
+    bmapheight: i32 = 0
+    totalkills: i32 = 0
+    totalitems: i32 = 0
+    totalsecret: i32 = 0
+    skyflatnum: i32 = 0
+    skytexture: i32 = 0
+    validcount: i32 = 1
+
+    // Objects and movers
+    thinkers: Vec<Thinker> = []
+    mobjs: Vec<Mobj> = []
+    doors: Vec<Door> = []
+    plats: Vec<Plat> = []
+    ceilings: Vec<Ceiling> = []
+    floors: Vec<Floor> = []
+    lights: Vec<Light> = []
+    buttons: Vec<Button> = []
+    anims: Vec<Anim> = []
+    switches: Vec<i32> = []
+    scrollers: Vec<i32> = []
+    respawnque: [MapThing; 128]
+    respawntime: [i32; 128] = [0; 128]
+    iquehead: i32 = 0
+    iquetail: i32 = 0
+    braintargets: Vec<i32> = []
+    braintargeton: i32 = 0
+    braineasy: bool = false
+
+    // Collision scratch
+    tmthing: i32 = 0
+    tmflags: i32 = 0
+    tmx: i32 = 0
+    tmy: i32 = 0
+    tmbbox: [i32; 4] = [0; 4]
+    tmfloorz: i32 = 0
+    tmceilingz: i32 = 0
+    tmdropoffz: i32 = 0
+    ceilingline: i32 = -1
+    spechit: [i32; 64] = [0; 64]
+    numspechit: i32 = 0
+    floatok: bool = false
+    nofit: bool = false
+    slidemo: i32 = 0
+    bestslidefrac: i32 = 0
+    bestslideline: i32 = 0
+    tmxmove: i32 = 0
+    tmymove: i32 = 0
+    linetarget: i32 = -1
+    shootthing: i32 = 0
+    shootz: i32 = 0
+    la_damage: i32 = 0
+    attackrange: i32 = 0
+    aimslope: i32 = 0
+    topslope: i32 = 0
+    bottomslope: i32 = 0
+    usething: i32 = 0
+    opentop: i32 = 0
+    openbottom: i32 = 0
+    openrange: i32 = 0
+    lowfloor: i32 = 0
+    trace: DivLine
+    intercepts: Vec<Intercept> = []
+    strace: DivLine
+    sightzstart: i32 = 0
+    t2x: i32 = 0
+    t2y: i32 = 0
+
+    // Interface
+    input: Input
+    rend: Render
+    st: StatusBar
+    hud: Hud
+    am: Automap
+    automapactive: bool = false
+    wi: Intermission
+    fin: Finale
+    menu: Menu
+    menuactive: bool = false
+    snd: Sound
+    mus: Music
+}
+
+/// Load a game from WAD files, first the main one, then add-ons.
+pub fn game_new(files: Vec<Vec<u8>>) -> Game fails { BadWad } {
+    let wad = wad_new()
+    for f in files { wad_add(mut wad, f)? }
+    wad_init(mut wad)?
+    let mode = if check_num(wad, "MAP01") >= 0 { MODE_COMMERCIAL } else if check_num(wad, "E4M1") >= 0 { MODE_RETAIL } else if check_num(wad, "E3M1") >= 0 { MODE_REGISTERED } else { MODE_SHAREWARE }
+    if mode != MODE_COMMERCIAL && check_num(wad, "E1M1") < 0 { fail BadWad { why: "The WAD has no Doom maps. Use a main WAD such as DOOM1.WAD, DOOM.WAD or DOOM2.WAD." } }
+    let blank = player_zero()
+    let g = Game {
+        gamemode: mode,
+        // Freedoom has the marker lumps of both, but plays like Doom II.
+        mission: if check_num(wad, "FREEDOOM") >= 0 { 0 } else if check_num(wad, "REDTNT2") >= 0 { 1 } else if check_num(wad, "CAMO1") >= 0 { 2 } else { 0 },
+        wad,
+        players: [blank, blank, blank, blank],
+        playerstarts: [MapThing {}; 4],
+        respawnque: [MapThing {}; 128],
+        trace: DivLine {},
+        strace: DivLine {},
+        input: input_new(),
+        rend: render_new(),
+        st: st_new(),
+        hud: Hud {},
+        am: automap_new(),
+        wi: wi_new(),
+        fin: Finale {},
+        menu: menu_new(),
+        snd: sound_new(),
+        mus: music_new(),
+    }
+    for s in STATES { g.states.push(s) }
+    for m in MOBJINFO { g.info.push(m) }
+    g.playeringame[0] = true
+    init_specials(mut g)
+    render_init(mut g)
+    hud_init(mut g)
+    s_init(mut g)
+    clear_thinkers(mut g)
+    g
+}
+
+// Level changes.
+
+pub fn exit_level(mut g: Game) {
+    g.secretexit = false
+    g.gameaction = GA_COMPLETED
+}
+
+pub fn secret_exit_level(mut g: Game) {
+    g.secretexit = !(g.gamemode == MODE_COMMERCIAL && check_num(g.wad, "MAP31") < 0)
+    g.gameaction = GA_COMPLETED
+}
+
+pub fn player_reborn(mut g: Game, p: i32) {
+    let i = ix(p)
+    let old = g.players[i]
+    let n = player_zero()
+    n.frags = old.frags
+    n.killcount = old.killcount
+    n.itemcount = old.itemcount
+    n.secretcount = old.secretcount
+    n.mo = old.mo
+    n.cmd = old.cmd
+    n.usedown = true
+    n.attackdown = true
+    n.playerstate = PST_LIVE
+    n.health = 100
+    n.readyweapon = WP_PISTOL
+    n.pendingweapon = WP_PISTOL
+    n.weaponowned[0] = 1
+    n.weaponowned[1] = 1
+    n.ammo[0] = 50
+    n.maxammo = MAXAMMO
+    g.players[i] = n
+}
+
+@overflow(wrap)
+priv fn check_spot(mut g: Game, p: i32, mt: MapThing) -> bool {
+    let i = ix(p)
+    let x = mt.x << 16
+    let y = mt.y << 16
+    let mo = g.players[i].mo
+    if mo < 0 {
+        for k in 0..p {
+            let o = g.players[ix(k)].mo
+            if o >= 0 && g.mobjs[ix(o)].x == x && g.mobjs[ix(o)].y == y { return false }
+        }
+        return true
+    }
+    if !check_position(mut g, mo, x, y) { return false }
+    let slot = ix(g.bodyqueslot & 31)
+    if g.bodyqueslot >= 32 { remove_mobj(mut g, g.bodyque[slot]) }
+    g.bodyque[slot] = mo
+    g.bodyqueslot += 1
+    let floor = g.sectors[ix(g.subsectors[ix(point_in_subsector(g, x, y))].sector)].floorheight
+    let an = ANG45 * (mt.angle / 45).to_u32()
+    let fog = spawn_mobj(mut g, x + 20 * fcos(an), y + 20 * fsin(an), floor, MT_TFOG)
+    if g.players[ix(g.consoleplayer)].viewz != 1 { sound_mobj(mut g, fog, SFX_TELEPT) }
+    true
+}
+
+pub fn deathmatch_spawn(mut g: Game, p: i32) {
+    let count = g.dmstarts.len().to_i32()
+    if count > 0 {
+        for _j in 0..20i32 {
+            let i = ix(p_random(mut g) % count)
+            let mt = g.dmstarts[i]
+            if check_spot(mut g, p, mt) {
+                g.dmstarts[i].kind = p + 1
+                mt.kind = p + 1
+                spawn_player(mut g, mt)
+                return
+            }
+        }
+    }
+    spawn_player(mut g, g.playerstarts[ix(p)])
+}
+
+priv fn do_reborn(mut g: Game, p: i32) {
+    if !g.netgame { g.gameaction = GA_LOADLEVEL; return }
+    let mo = g.players[ix(p)].mo
+    g.mobjs[ix(mo)].player = -1
+    if g.deathmatch != 0 { deathmatch_spawn(mut g, p); return }
+    let own = g.playerstarts[ix(p)]
+    if check_spot(mut g, p, own) { spawn_player(mut g, own); return }
+    for i in 0..4u64 {
+        let mt = g.playerstarts[i]
+        if check_spot(mut g, p, mt) {
+            mt.kind = p + 1
+            spawn_player(mut g, mt)
+            return
+        }
+    }
+    spawn_player(mut g, own)
+}
+
+priv fn sky_name(g: Game) -> str {
+    if g.gamemode == MODE_COMMERCIAL { if g.gamemap < 12 { "SKY1" } else if g.gamemap < 21 { "SKY2" } else { "SKY3" } } else { "SKY${g.gameepisode}" }
+}
+
+pub fn do_load_level(mut g: Game) {
+    g.skyflatnum = flat_num(g.wad, name_of("F_SKY1"))
+    g.skytexture = texture_num(g.wad, name_of(sky_name(g)))
+    if g.wipegamestate == GS_LEVEL { g.wipegamestate = -1 }
+    g.gamestate = GS_LEVEL
+    for i in 0..4u64 {
+        if g.playeringame[i] && g.players[i].playerstate == PST_DEAD { g.players[i].playerstate = PST_REBORN }
+        g.players[i].frags = [0; 4]
+    }
+    g.gameaction = GA_NOTHING
+    if !setup_level(mut g, g.gameepisode, g.gamemap) {
+        start_title(mut g)
+        g.gamestate = GS_DEMOSCREEN
+        return
+    }
+    if g.automapactive { am_stop(mut g) }
+    input_clear(mut g)
+    g.sendpause = false
+    g.paused = false
+}
+
+pub fn init_new(mut g: Game, skill0: i32, episode0: i32, map0: i32) {
+    if g.paused {
+        g.paused = false
+        s_resume(mut g)
+    }
+    let skill = imin(skill0, SK_NIGHTMARE)
+    let last = match g.gamemode {
+        MODE_RETAIL => 4
+        MODE_SHAREWARE => 1
+        MODE_COMMERCIAL => 1
+        _ => 3
+    }
+    let map = imax(map0, 1)
+    if g.gamemode != MODE_COMMERCIAL { map = imin(map, 9) }
+    g.prndindex = 0
+    g.rndindex = 0
+    g.respawnmonsters = skill == SK_NIGHTMARE || g.respawnparm
+    let fast = g.fastparm || skill == SK_NIGHTMARE
+    if fast != g.fastmonsters {
+        g.fastmonsters = fast
+        for i in S_SARG_RUN1..(S_SARG_PAIN2 + 1) {
+            let t = STATES[ix(i)].tics
+            g.states[ix(i)].tics = if fast { t >> 1 } else { t }
+        }
+        g.info[ix(MT_BRUISERSHOT)].speed = if fast { 20 * FRACUNIT } else { 15 * FRACUNIT }
+        g.info[ix(MT_HEADSHOT)].speed = if fast { 20 * FRACUNIT } else { 10 * FRACUNIT }
+        g.info[ix(MT_TROOPSHOT)].speed = if fast { 20 * FRACUNIT } else { 10 * FRACUNIT }
+    }
+    for i in 0..4u64 { g.players[i].playerstate = PST_REBORN }
+    g.usergame = true
+    g.paused = false
+    g.demoplayback = false
+    g.automapactive = false
+    g.viewactive = true
+    g.gameepisode = imax(imin(episode0, last), 1)
+    g.gamemap = map
+    g.gameskill = skill
+    do_load_level(mut g)
+}
+
+/// Leave any demo or net game settings behind.
+priv fn single_player(mut g: Game) {
+    g.demoplayback = false
+    g.netgame = false
+    g.deathmatch = 0
+    g.playeringame = [true, false, false, false]
+    g.respawnparm = false
+    g.fastparm = false
+    g.nomonsters = false
+    g.consoleplayer = 0
+}
+
+pub fn deferred_new(mut g: Game, skill: i32, episode: i32, map: i32) {
+    g.d_skill = skill
+    g.d_episode = episode
+    g.d_map = map
+    g.gameaction = GA_NEWGAME
+}
+
+priv fn do_completed(mut g: Game) {
+    g.gameaction = GA_NOTHING
+    for i in 0..4u64 {
+        if !g.playeringame[i] { continue }
+        g.players[i].powers = [0; 6]
+        g.players[i].cards = [0; 6]
+        g.mobjs[ix(g.players[i].mo)].flags &= ~MF_SHADOW
+        g.players[i].extralight = 0
+        g.players[i].fixedcolormap = 0
+        g.players[i].damagecount = 0
+        g.players[i].bonuscount = 0
+    }
+    if g.automapactive { am_stop(mut g) }
+    let commercial = g.gamemode == MODE_COMMERCIAL
+    if !commercial && g.gamemap == 8 { g.gameaction = GA_VICTORY; return }
+    if !commercial && g.gamemap == 9 {
+        for i in 0..4u64 { g.players[i].didsecret = true }
+    }
+    let next = if commercial {
+        if g.secretexit { if g.gamemap == 15 { 30 } else { 31 } } else if g.gamemap >= 31 { 15 } else { g.gamemap }
+    } else if g.secretexit { 8 } else if g.gamemap == 9 {
+        match g.gameepisode {
+            1 => 3
+            2 => 5
+            3 => 6
+            _ => 2
+        }
+    } else { g.gamemap }
+    g.gamestate = GS_INTERMISSION
+    g.viewactive = false
+    g.automapactive = false
+    wi_start(mut g, next)
+}
+
+/// The intermission is over.
+pub fn world_done(mut g: Game) {
+    g.gameaction = GA_WORLDDONE
+    if g.secretexit { g.players[ix(g.consoleplayer)].didsecret = true }
+    if g.gamemode != MODE_COMMERCIAL { return }
+    let story = match g.gamemap {
+        6 | 11 | 20 | 30 => true
+        15 | 31 => g.secretexit
+        _ => false
+    }
+    if story { start_finale(mut g) }
+}
+
+// Demos.
+
+pub fn play_demo(mut g: Game, name: str) {
+    g.demoname = name.clone()
+    g.gameaction = GA_PLAYDEMO
+}
+
+priv fn do_play_demo(mut g: Game) {
+    g.gameaction = GA_NOTHING
+    let n = check_num(g.wad, g.demoname)
+    if n < 0 { g.advancedemo = true; return }
+    let l = g.wad.lumps[ix(n)]
+    if l.size < 14 { g.advancedemo = true; return }
+    let b: [i32; 13] = [0; 13]
+    for i in 0..13i32 { b[ix(i)] = g.wad.pool[ix(l.pos + i)].to_i32() }
+    // Versions 1.4 to 1.9 share this format.
+    if b[0] < 104 || b[0] > 109 {
+        if g.singledemo { g.quit = true }
+        g.advancedemo = true
+        return
+    }
+    g.deathmatch = b[4]
+    g.respawnparm = b[5] != 0
+    g.fastparm = b[6] != 0
+    g.nomonsters = b[7] != 0
+    g.consoleplayer = b[8] & 3
+    g.playeringame = [b[9] != 0, b[10] != 0, b[11] != 0, b[12] != 0]
+    g.netgame = b[10] != 0
+    init_new(mut g, b[1], b[2], b[3])
+    g.usergame = false
+    g.demoplayback = true
+    g.demo_p = l.pos + 13
+    g.demoend = l.pos + l.size
+}
+
+/// Stop a finished demo.
+pub fn end_demo(mut g: Game) {
+    if !g.demoplayback { return }
+    if g.singledemo { g.quit = true }
+    single_player(mut g)
+    g.advancedemo = true
+}
+
+priv fn read_demo_cmd(mut g: Game, p: u64) {
+    let q = g.demo_p
+    if q + 4 > g.demoend || g.wad.pool[ix(q)] == 0x80 { end_demo(mut g); return }
+    g.players[p].cmd = TicCmd {
+        forwardmove: g.wad.pool[ix(q)].to_i8().to_i32(),
+        sidemove: g.wad.pool[ix(q + 1)].to_i8().to_i32(),
+        angleturn: g.wad.pool[ix(q + 2)].to_i32() << 8,
+        buttons: g.wad.pool[ix(q + 3)].to_i32(),
+    }
+    g.demo_p = q + 4
+}
+
+pub fn start_title(mut g: Game) {
+    g.gameaction = GA_NOTHING
+    g.demosequence = -1
+    g.advancedemo = true
+}
+
+priv fn show_page(mut g: Game, name: str, tics: i32) {
+    g.gamestate = GS_DEMOSCREEN
+    g.pagename = name.clone()
+    g.pagetic = tics
+}
+
+priv fn do_advance_demo(mut g: Game) {
+    single_player(mut g)
+    g.players[0].playerstate = PST_LIVE
+    g.advancedemo = false
+    g.usergame = false
+    g.paused = false
+    g.gameaction = GA_NOTHING
+    g.demosequence = (g.demosequence + 1) % (if g.gamemode == MODE_RETAIL { 7 } else { 6 })
+    let commercial = g.gamemode == MODE_COMMERCIAL
+    match g.demosequence {
+        0 => {
+            show_page(mut g, "TITLEPIC", if commercial { 385 } else { 170 })
+            change_music(mut g, if commercial { MUS_DM2TTL } else { MUS_INTRO }, false)
+        }
+        1 => play_demo(mut g, "DEMO1")
+        2 => show_page(mut g, "CREDIT", 200)
+        3 => play_demo(mut g, "DEMO2")
+        4 => {
+            if commercial {
+                show_page(mut g, "TITLEPIC", 385)
+                change_music(mut g, MUS_DM2TTL, false)
+            } else {
+                show_page(mut g, if g.gamemode == MODE_RETAIL { "CREDIT" } else { "HELP2" }, 200)
+            }
+        }
+        5 => play_demo(mut g, "DEMO3")
+        _ => play_demo(mut g, "DEMO4")
+    }
+}
+
+/// Advance the whole game by one 1/35 second step.
+pub fn run_tic(mut g: Game) {
+    if g.advancedemo { do_advance_demo(mut g) }
+    menu_ticker(mut g)
+    g_ticker(mut g)
+    if !g.quit { g.gametic += 1 }
+}
+
+priv fn g_ticker(mut g: Game) {
+    for i in 0..MAXPLAYERS {
+        if g.playeringame[ix(i)] && g.players[ix(i)].playerstate == PST_REBORN && g.gamestate == GS_LEVEL { do_reborn(mut g, i) }
+    }
+    while g.gameaction != GA_NOTHING {
+        match g.gameaction {
+            GA_LOADLEVEL => do_load_level(mut g)
+            GA_NEWGAME => {
+                single_player(mut g)
+                g.gameaction = GA_NOTHING
+                init_new(mut g, g.d_skill, g.d_episode, g.d_map)
+            }
+            GA_PLAYDEMO => do_play_demo(mut g)
+            GA_COMPLETED => do_completed(mut g)
+            GA_VICTORY => start_finale(mut g)
+            GA_WORLDDONE => {
+                g.gamemap = g.wi.next + 1
+                do_load_level(mut g)
+                g.gameaction = GA_NOTHING
+                g.viewactive = true
+            }
+            // Loading and saving need files, so the platform loop does them between tics.
+            _ => { break }
+        }
+    }
+    let cmd = build_ticcmd(mut g)
+    for i in 0..4u64 {
+        if !g.playeringame[i] { continue }
+        if g.demoplayback { read_demo_cmd(mut g, i) } else if i == ix(g.consoleplayer) { g.players[i].cmd = cmd }
+        if g.quit { return }
+    }
+    for i in 0..4u64 {
+        let b = g.players[i].cmd.buttons
+        if g.playeringame[i] && (b & BT_SPECIAL) != 0 && (b & 3) == BTS_PAUSE {
+            g.paused = !g.paused
+            if g.paused { s_pause(mut g) } else { s_resume(mut g) }
+        }
+    }
+    match g.gamestate {
+        GS_LEVEL => {
+            p_ticker(mut g)
+            st_ticker(mut g)
+            am_ticker(mut g)
+            hu_ticker(mut g)
+        }
+        GS_INTERMISSION => wi_ticker(mut g)
+        GS_FINALE => finale_ticker(mut g)
+        _ => {
+            g.pagetic -= 1
+            if g.pagetic < 0 { g.advancedemo = true }
+        }
+    }
+}
+
+/// One line describing the current tic, in the format of the reference engine's trace.
+@overflow(wrap)
+pub fn trace_tic(g: Game, n: i32) -> str {
+    if g.gamestate != GS_LEVEL { return "$n state ${g.gamestate}" }
+    let h: u32 = 2166136261
+    let c: i32 = 0
+    let th = g.thinkers[0].next
+    while th != 0 {
+        let t = g.thinkers[ix(th)]
+        th = t.next
+        if t.func != TH_MOBJ { continue }
+        let m = g.mobjs[ix(t.data)]
+        c += 1
+        let vals: [i32; 18] = [m.x, m.y, m.z, m.angle.to_i32(), m.momx, m.momy, m.momz, m.health, m.tics, m.state, m.flags, m.kind, m.movedir, m.movecount, m.reactiontime, m.threshold, m.floorz, m.ceilingz]
+        for v in vals { h = (h ^ v.to_u32()) * 16777619 }
+    }
+    let hs: u32 = 2166136261
+    for s in g.sectors {
+        let vals: [i32; 5] = [s.floorheight, s.ceilingheight, s.lightlevel, s.special, s.floorpic]
+        for v in vals { hs = (hs ^ v.to_u32()) * 16777619 }
+    }
+    let p = g.players[ix(g.consoleplayer)]
+    let m = g.mobjs[ix(p.mo)]
+    "$n e${g.gameepisode}m${g.gamemap} t${g.leveltime} rnd${g.prndindex} n$c mobj${hex8(h)} sec${hex8(hs)} x${m.x} y${m.y} z${m.z} hp${p.health} ar${p.armorpoints} w${p.readyweapon} a${p.ammo[0]},${p.ammo[1]},${p.ammo[2]},${p.ammo[3]} k${p.killcount}"
+}
+
+pub fn hex8(v: u32) -> str {
+    let digits: str = "0123456789abcdef"
+    let s = ""
+    for i in 0..8u32 {
+        let d = ((v >> (28 - i * 4)) & 15).to_u64()
+        s = "$s${digits[d..d + 1]}"
+    }
+    s
+}

@@ -1,0 +1,484 @@
+/// Thinkers, map object movement and spawning (p_tick, p_mobj).
+namespace doom
+
+pub fn add_thinker(mut g: Game, func: i32, data: i32) -> i32 {
+    let id = g.thinkers.len().to_i32()
+    let last = g.thinkers[0].prev
+    g.thinkers.push(Thinker { func, data, next: 0, prev: last })
+    g.thinkers[ix(last)].next = id
+    g.thinkers[0].prev = id
+    id
+}
+
+pub fn remove_thinker(mut g: Game, th: i32) { g.thinkers[ix(th)].func = TH_REMOVED }
+
+priv fn run_thinkers(mut g: Game) {
+    let cur = g.thinkers[0].next
+    while cur != 0 {
+        let t = g.thinkers[ix(cur)]
+        match t.func {
+            TH_MOBJ => mobj_thinker(mut g, t.data)
+            TH_DOOR => t_vertical_door(mut g, t.data)
+            TH_PLAT => t_plat_raise(mut g, t.data)
+            TH_CEILING => t_move_ceiling(mut g, t.data)
+            TH_FLOOR => t_move_floor(mut g, t.data)
+            TH_FLASH => t_light_flash(mut g, t.data)
+            TH_STROBE => t_strobe_flash(mut g, t.data)
+            TH_GLOW => t_glow(mut g, t.data)
+            TH_FLICKER => t_fire_flicker(mut g, t.data)
+            TH_REMOVED => {
+                g.thinkers[ix(t.next)].prev = t.prev
+                g.thinkers[ix(t.prev)].next = t.next
+            }
+            _ => {}
+        }
+        cur = g.thinkers[ix(cur)].next
+    }
+}
+
+pub fn p_ticker(mut g: Game) {
+    if g.paused { return }
+    if !g.netgame && g.menuactive && !g.demoplayback && g.players[ix(g.consoleplayer)].viewz != 1 { return }
+    for i in 0..MAXPLAYERS {
+        if g.playeringame[ix(i)] { player_think(mut g, i) }
+    }
+    run_thinkers(mut g)
+    update_specials(mut g)
+    respawn_specials(mut g)
+    g.leveltime += 1
+}
+
+@inline
+pub fn mobj_removed(g: Game, mo: i32) -> bool { g.thinkers[ix(g.mobjs[ix(mo)].th)].func == TH_REMOVED }
+
+pub fn stop_mobj(mut g: Game, mo: i32) {
+    let i = ix(mo)
+    g.mobjs[i].momx = 0
+    g.mobjs[i].momy = 0
+    g.mobjs[i].momz = 0
+}
+
+/// Enter a state, running its action. False when the object was removed.
+pub fn set_mobj_state(mut g: Game, mo: i32, state0: i32) -> bool {
+    let state = state0
+    let i = ix(mo)
+    loop {
+        if state == S_NULL {
+            g.mobjs[i].state = S_NULL
+            remove_mobj(mut g, mo)
+            return false
+        }
+        let st = g.states[ix(state)]
+        g.mobjs[i].state = state
+        g.mobjs[i].tics = st.tics
+        g.mobjs[i].sprite = st.sprite
+        g.mobjs[i].frame = st.frame
+        if st.action != 0 { mobj_action(mut g, st.action, mo) }
+        state = st.next
+        if g.mobjs[i].tics != 0 { return true }
+    }
+}
+
+/// Shorten the current state by 0 to 3 tics so identical effects don't animate in step.
+pub fn jitter_tics(mut g: Game, mo: i32, mask: i32) {
+    let r = p_random(mut g) & mask
+    let t = g.mobjs[ix(mo)].tics - r
+    g.mobjs[ix(mo)].tics = if t < 1 { 1 } else { t }
+}
+
+pub fn explode_missile(mut g: Game, mo: i32) {
+    stop_mobj(mut g, mo)
+    let inf = g.info[ix(g.mobjs[ix(mo)].kind)]
+    set_mobj_state(mut g, mo, inf.deathstate)
+    jitter_tics(mut g, mo, 3)
+    g.mobjs[ix(mo)].flags &= ~MF_MISSILE
+    if inf.deathsound != 0 { sound_mobj(mut g, mo, inf.deathsound) }
+}
+
+@overflow(wrap)
+priv fn xy_movement(mut g: Game, mo: i32) {
+    let i = ix(mo)
+    let m = g.mobjs[i]
+    if m.momx == 0 && m.momy == 0 {
+        if (m.flags & MF_SKULLFLY) != 0 {
+            g.mobjs[i].flags &= ~MF_SKULLFLY
+            stop_mobj(mut g, mo)
+            let st = g.info[ix(m.kind)].spawnstate
+            set_mobj_state(mut g, mo, st)
+        }
+        return
+    }
+    let player = m.player
+    let xmove = imax(imin(m.momx, MAXMOVE), 0 - MAXMOVE)
+    let ymove = imax(imin(m.momy, MAXMOVE), 0 - MAXMOVE)
+    g.mobjs[i].momx = xmove
+    g.mobjs[i].momy = ymove
+    loop {
+        let px = g.mobjs[i].x
+        let py = g.mobjs[i].y
+        if xmove > MAXMOVE / 2 || ymove > MAXMOVE / 2 {
+            px += xmove / 2
+            py += ymove / 2
+            xmove = xmove >> 1
+            ymove = ymove >> 1
+        } else {
+            px += xmove
+            py += ymove
+            xmove = 0
+            ymove = 0
+        }
+        if !try_move(mut g, mo, px, py) {
+            if g.mobjs[i].player >= 0 {
+                slide_move(mut g, mo)
+            } else if (g.mobjs[i].flags & MF_MISSILE) != 0 {
+                if g.ceilingline >= 0 {
+                    let b = g.lines[ix(g.ceilingline)].back
+                    if b >= 0 && g.sectors[ix(b)].ceilingpic == g.skyflatnum {
+                        // Missiles vanish into the sky instead of exploding.
+                        remove_mobj(mut g, mo)
+                        return
+                    }
+                }
+                explode_missile(mut g, mo)
+            } else {
+                g.mobjs[i].momx = 0
+                g.mobjs[i].momy = 0
+            }
+        }
+        if xmove == 0 && ymove == 0 { break }
+    }
+    if player >= 0 && (g.players[ix(player)].cheats & CF_NOMOMENTUM) != 0 {
+        g.mobjs[i].momx = 0
+        g.mobjs[i].momy = 0
+        return
+    }
+    let n = g.mobjs[i]
+    if (n.flags & (MF_MISSILE | MF_SKULLFLY)) != 0 || n.z > n.floorz { return }
+    if (n.flags & MF_CORPSE) != 0 && (n.momx > 16384 || n.momx < -16384 || n.momy > 16384 || n.momy < -16384) {
+        // Corpses keep sliding off steps.
+        if n.floorz != g.sectors[ix(g.subsectors[ix(n.subsector)].sector)].floorheight { return }
+    }
+    let idle = player < 0 || (g.players[ix(player)].cmd.forwardmove == 0 && g.players[ix(player)].cmd.sidemove == 0)
+    if n.momx > -4096 && n.momx < 4096 && n.momy > -4096 && n.momy < 4096 && idle {
+        if player >= 0 {
+            let pm = g.players[ix(player)].mo
+            let s = g.mobjs[ix(pm)].state - S_PLAY_RUN1
+            if s >= 0 && s < 4 { set_mobj_state(mut g, pm, S_PLAY) }
+        }
+        g.mobjs[i].momx = 0
+        g.mobjs[i].momy = 0
+    } else {
+        g.mobjs[i].momx = fixed_mul(n.momx, 0xe800)
+        g.mobjs[i].momy = fixed_mul(n.momy, 0xe800)
+    }
+}
+
+@overflow(wrap)
+priv fn z_movement(mut g: Game, mo: i32) {
+    let i = ix(mo)
+    let m = g.mobjs[i]
+    if m.player >= 0 && m.z < m.floorz {
+        let p = ix(m.player)
+        g.players[p].viewheight -= m.floorz - m.z
+        g.players[p].deltaviewheight = (VIEWHEIGHT - g.players[p].viewheight) >> 3
+    }
+    let z = m.z + m.momz
+    if (m.flags & MF_FLOAT) != 0 && m.target >= 0 && (m.flags & (MF_SKULLFLY | MF_INFLOAT)) == 0 {
+        let t = g.mobjs[ix(m.target)]
+        let dist = approx_distance(m.x - t.x, m.y - t.y)
+        let delta = t.z + (m.height >> 1) - z
+        if delta < 0 && dist < 0 - delta * 3 { z -= FLOATSPEED } else if delta > 0 && dist < delta * 3 { z += FLOATSPEED }
+    }
+    g.mobjs[i].z = z
+    let bursts = (m.flags & MF_MISSILE) != 0 && (m.flags & MF_NOCLIP) == 0
+    let momz = m.momz
+    if z <= m.floorz {
+        // Only the Ultimate Doom executable bounces lost souls off the floor.
+        if (m.flags & MF_SKULLFLY) != 0 && (g.gamemode == MODE_RETAIL || g.mission != 0) { momz = 0 - momz }
+        if momz < 0 {
+            if m.player >= 0 && momz < -8 * FRACUNIT {
+                g.players[ix(m.player)].deltaviewheight = momz >> 3
+                sound_mobj(mut g, mo, SFX_OOF)
+            }
+            momz = 0
+        }
+        z = m.floorz
+        g.mobjs[i].z = z
+        g.mobjs[i].momz = momz
+        if bursts { explode_missile(mut g, mo); return }
+    } else if (m.flags & MF_NOGRAVITY) == 0 {
+        momz = if momz == 0 { -2 * FRACUNIT } else { momz - FRACUNIT }
+    }
+    if z + m.height > m.ceilingz {
+        if momz > 0 { momz = 0 }
+        g.mobjs[i].z = m.ceilingz - m.height
+        if (m.flags & MF_SKULLFLY) != 0 { momz = 0 - momz }
+        g.mobjs[i].momz = momz
+        if bursts { explode_missile(mut g, mo) }
+        return
+    }
+    g.mobjs[i].momz = momz
+}
+
+@overflow(wrap)
+priv fn thing_angle(deg: i32) -> u32 { ANG45 * (deg / 45).to_u32() }
+
+@overflow(wrap)
+priv fn nightmare_respawn(mut g: Game, mo: i32) {
+    let m = g.mobjs[ix(mo)]
+    let mt = m.spawnpoint
+    let x = mt.x << 16
+    let y = mt.y << 16
+    if !check_position(mut g, mo, x, y) { return }
+    let fz = g.sectors[ix(g.subsectors[ix(m.subsector)].sector)].floorheight
+    let fog = spawn_mobj(mut g, m.x, m.y, fz, MT_TFOG)
+    sound_mobj(mut g, fog, SFX_TELEPT)
+    let nz = g.sectors[ix(g.subsectors[ix(point_in_subsector(g, x, y))].sector)].floorheight
+    let fog2 = spawn_mobj(mut g, x, y, nz, MT_TFOG)
+    sound_mobj(mut g, fog2, SFX_TELEPT)
+    let z = if (g.info[ix(m.kind)].flags & MF_SPAWNCEILING) != 0 { ONCEILINGZ } else { ONFLOORZ }
+    let n = spawn_mobj(mut g, x, y, z, m.kind)
+    g.mobjs[ix(n)].spawnpoint = mt
+    g.mobjs[ix(n)].angle = thing_angle(mt.angle)
+    if (mt.options & 8) != 0 { g.mobjs[ix(n)].flags |= MF_AMBUSH }
+    g.mobjs[ix(n)].reactiontime = 18
+    remove_mobj(mut g, mo)
+}
+
+priv fn mobj_thinker(mut g: Game, mo: i32) {
+    let i = ix(mo)
+    if g.mobjs[i].momx != 0 || g.mobjs[i].momy != 0 || (g.mobjs[i].flags & MF_SKULLFLY) != 0 {
+        xy_movement(mut g, mo)
+        if mobj_removed(g, mo) { return }
+    }
+    if g.mobjs[i].z != g.mobjs[i].floorz || g.mobjs[i].momz != 0 {
+        z_movement(mut g, mo)
+        if mobj_removed(g, mo) { return }
+    }
+    if g.mobjs[i].tics != -1 {
+        g.mobjs[i].tics -= 1
+        if g.mobjs[i].tics == 0 {
+            let next = g.states[ix(g.mobjs[i].state)].next
+            set_mobj_state(mut g, mo, next)
+        }
+        return
+    }
+    if (g.mobjs[i].flags & MF_COUNTKILL) == 0 || !g.respawnmonsters { return }
+    g.mobjs[i].movecount += 1
+    if g.mobjs[i].movecount < 12 * 35 || (g.leveltime & 31) != 0 { return }
+    if p_random(mut g) > 4 { return }
+    nightmare_respawn(mut g, mo)
+}
+
+pub fn spawn_mobj(mut g: Game, x: i32, y: i32, z: i32, kind: i32) -> i32 {
+    let inf = g.info[ix(kind)]
+    let st = g.states[ix(inf.spawnstate)]
+    let mo = g.mobjs.len().to_i32()
+    let look = p_random(mut g) % MAXPLAYERS
+    g.mobjs.push(Mobj {
+        x, y, kind,
+        radius: inf.radius,
+        height: inf.height,
+        flags: inf.flags,
+        health: inf.spawnhealth,
+        reactiontime: if g.gameskill != SK_NIGHTMARE { inf.reactiontime } else { 0 },
+        lastlook: look,
+        state: inf.spawnstate,
+        tics: st.tics,
+        sprite: st.sprite,
+        frame: st.frame,
+        spawnpoint: MapThing {},
+    })
+    set_thing_position(mut g, mo)
+    let i = ix(mo)
+    let sec = g.sectors[ix(g.subsectors[ix(g.mobjs[i].subsector)].sector)]
+    g.mobjs[i].floorz = sec.floorheight
+    g.mobjs[i].ceilingz = sec.ceilingheight
+    g.mobjs[i].z = if z == ONFLOORZ { sec.floorheight } else if z == ONCEILINGZ { sec.ceilingheight - inf.height } else { z }
+    let th = add_thinker(mut g, TH_MOBJ, mo)
+    g.mobjs[i].th = th
+    mo
+}
+
+pub fn remove_mobj(mut g: Game, mo: i32) {
+    let m = g.mobjs[ix(mo)]
+    if (m.flags & MF_SPECIAL) != 0 && (m.flags & MF_DROPPED) == 0 && m.kind != MT_INV && m.kind != MT_INS {
+        g.respawnque[ix(g.iquehead)] = m.spawnpoint
+        g.respawntime[ix(g.iquehead)] = g.leveltime
+        g.iquehead = (g.iquehead + 1) & 127
+        if g.iquehead == g.iquetail { g.iquetail = (g.iquetail + 1) & 127 }
+    }
+    unset_thing_position(mut g, mo)
+    stop_sound(mut g, mo)
+    remove_thinker(mut g, m.th)
+}
+
+priv fn find_doomednum(g: Game, kind: i32) -> i32 {
+    for i in 0..NUMMOBJTYPES {
+        if g.info[ix(i)].doomednum == kind { return i }
+    }
+    -1
+}
+
+@overflow(wrap)
+priv fn respawn_specials(mut g: Game) {
+    if g.deathmatch != 2 || g.iquehead == g.iquetail { return }
+    if g.leveltime - g.respawntime[ix(g.iquetail)] < 30 * 35 { return }
+    let mt = g.respawnque[ix(g.iquetail)]
+    let x = mt.x << 16
+    let y = mt.y << 16
+    let nz = g.sectors[ix(g.subsectors[ix(point_in_subsector(g, x, y))].sector)].floorheight
+    let fog = spawn_mobj(mut g, x, y, nz, MT_IFOG)
+    sound_mobj(mut g, fog, SFX_ITMBK)
+    let i = find_doomednum(g, mt.kind)
+    if i >= 0 {
+        let z = if (g.info[ix(i)].flags & MF_SPAWNCEILING) != 0 { ONCEILINGZ } else { ONFLOORZ }
+        let mo = spawn_mobj(mut g, x, y, z, i)
+        g.mobjs[ix(mo)].spawnpoint = mt
+        g.mobjs[ix(mo)].angle = thing_angle(mt.angle)
+    }
+    g.iquetail = (g.iquetail + 1) & 127
+}
+
+@overflow(wrap)
+pub fn spawn_player(mut g: Game, mt: MapThing) {
+    let pn = mt.kind - 1
+    let p = ix(pn)
+    if !g.playeringame[p] { return }
+    if g.players[p].playerstate == PST_REBORN { player_reborn(mut g, pn) }
+    let mo = spawn_mobj(mut g, mt.x << 16, mt.y << 16, ONFLOORZ, MT_PLAYER)
+    let i = ix(mo)
+    if pn > 0 { g.mobjs[i].flags |= pn << MF_TRANSSHIFT }
+    g.mobjs[i].angle = thing_angle(mt.angle)
+    g.mobjs[i].player = pn
+    g.mobjs[i].health = g.players[p].health
+    g.players[p].mo = mo
+    g.players[p].playerstate = PST_LIVE
+    g.players[p].refire = 0
+    g.players[p].damagecount = 0
+    g.players[p].bonuscount = 0
+    g.players[p].extralight = 0
+    g.players[p].fixedcolormap = 0
+    g.players[p].viewheight = VIEWHEIGHT
+    setup_psprites(mut g, pn)
+    if g.deathmatch != 0 { g.players[p].cards = [1; 6] }
+    if pn == g.consoleplayer {
+        g.message = ""
+        st_start(mut g)
+        hu_start(mut g)
+    }
+}
+
+@overflow(wrap)
+pub fn spawn_map_thing(mut g: Game, mt: MapThing) {
+    if mt.kind == 11 {
+        if g.dmstarts.len() < 10 { g.dmstarts.push(mt) }
+        return
+    }
+    if mt.kind <= 0 { return }
+    if mt.kind <= 4 {
+        g.playerstarts[ix(mt.kind - 1)] = mt
+        if g.deathmatch == 0 { spawn_player(mut g, mt) }
+        return
+    }
+    if !g.netgame && (mt.options & 16) != 0 { return }
+    let bit = if g.gameskill == SK_BABY { 1 } else if g.gameskill == SK_NIGHTMARE { 4 } else { 1 << (g.gameskill - 1) }
+    if (mt.options & bit) == 0 { return }
+    let i = find_doomednum(g, mt.kind)
+    if i < 0 { return }
+    let inf = g.info[ix(i)]
+    if g.deathmatch != 0 && (inf.flags & MF_NOTDMATCH) != 0 { return }
+    if g.nomonsters && (i == MT_SKULL || (inf.flags & MF_COUNTKILL) != 0) { return }
+    let z = if (inf.flags & MF_SPAWNCEILING) != 0 { ONCEILINGZ } else { ONFLOORZ }
+    let mo = spawn_mobj(mut g, mt.x << 16, mt.y << 16, z, i)
+    let k = ix(mo)
+    g.mobjs[k].spawnpoint = mt
+    if g.mobjs[k].tics > 0 {
+        let r = p_random(mut g)
+        g.mobjs[k].tics = 1 + (r % g.mobjs[k].tics)
+    }
+    if (inf.flags & MF_COUNTKILL) != 0 { g.totalkills += 1 }
+    if (inf.flags & MF_COUNTITEM) != 0 { g.totalitems += 1 }
+    g.mobjs[k].angle = thing_angle(mt.angle)
+    if (mt.options & 8) != 0 { g.mobjs[k].flags |= MF_AMBUSH }
+}
+
+@overflow(wrap)
+pub fn spawn_puff(mut g: Game, x: i32, y: i32, z0: i32) {
+    let z = z0 + (p_subrandom(mut g) << 10)
+    let th = spawn_mobj(mut g, x, y, z, MT_PUFF)
+    g.mobjs[ix(th)].momz = FRACUNIT
+    jitter_tics(mut g, th, 3)
+    if g.attackrange == MELEERANGE { let _ = set_mobj_state(mut g, th, S_PUFF3) }
+}
+
+@overflow(wrap)
+pub fn spawn_blood(mut g: Game, x: i32, y: i32, z0: i32, damage: i32) {
+    let z = z0 + (p_subrandom(mut g) << 10)
+    let th = spawn_mobj(mut g, x, y, z, MT_BLOOD)
+    g.mobjs[ix(th)].momz = 2 * FRACUNIT
+    jitter_tics(mut g, th, 3)
+    if damage <= 12 && damage >= 9 { let _ = set_mobj_state(mut g, th, S_BLOOD2) } else if damage < 9 { let _ = set_mobj_state(mut g, th, S_BLOOD3) }
+}
+
+@overflow(wrap)
+priv fn check_missile_spawn(mut g: Game, th: i32) {
+    jitter_tics(mut g, th, 3)
+    let i = ix(th)
+    let m = g.mobjs[i]
+    let x = m.x + (m.momx >> 1)
+    let y = m.y + (m.momy >> 1)
+    g.mobjs[i].x = x
+    g.mobjs[i].y = y
+    g.mobjs[i].z = m.z + (m.momz >> 1)
+    if !try_move(mut g, th, x, y) { explode_missile(mut g, th) }
+}
+
+@overflow(wrap)
+pub fn spawn_missile(mut g: Game, source: i32, dest: i32, kind: i32) -> i32 {
+    let s = g.mobjs[ix(source)]
+    let d = g.mobjs[ix(dest)]
+    let inf = g.info[ix(kind)]
+    let th = spawn_mobj(mut g, s.x, s.y, s.z + 32 * FRACUNIT, kind)
+    if inf.seesound != 0 { sound_mobj(mut g, th, inf.seesound) }
+    let an = point_to_angle2(s.x, s.y, d.x, d.y)
+    if (d.flags & MF_SHADOW) != 0 { an += (p_subrandom(mut g) << 20).to_u32() }
+    let i = ix(th)
+    g.mobjs[i].target = source
+    g.mobjs[i].angle = an
+    g.mobjs[i].momx = fixed_mul(inf.speed, fcos(an))
+    g.mobjs[i].momy = fixed_mul(inf.speed, fsin(an))
+    let dist = approx_distance(d.x - s.x, d.y - s.y) / inf.speed
+    g.mobjs[i].momz = (d.z - s.z) / imax(dist, 1)
+    check_missile_spawn(mut g, th)
+    th
+}
+
+@overflow(wrap)
+pub fn spawn_player_missile(mut g: Game, source: i32, kind: i32) {
+    let s = g.mobjs[ix(source)]
+    let an = s.angle
+    let slope = aim_line_attack(mut g, source, an, 16 * 64 * FRACUNIT)
+    if g.linetarget < 0 {
+        an += 0x4000000
+        slope = aim_line_attack(mut g, source, an, 16 * 64 * FRACUNIT)
+        if g.linetarget < 0 {
+            an -= 0x8000000
+            slope = aim_line_attack(mut g, source, an, 16 * 64 * FRACUNIT)
+        }
+        if g.linetarget < 0 {
+            an = s.angle
+            slope = 0
+        }
+    }
+    let inf = g.info[ix(kind)]
+    let th = spawn_mobj(mut g, s.x, s.y, s.z + 32 * FRACUNIT, kind)
+    if inf.seesound != 0 { sound_mobj(mut g, th, inf.seesound) }
+    let i = ix(th)
+    g.mobjs[i].target = source
+    g.mobjs[i].angle = an
+    g.mobjs[i].momx = fixed_mul(inf.speed, fcos(an))
+    g.mobjs[i].momy = fixed_mul(inf.speed, fsin(an))
+    g.mobjs[i].momz = fixed_mul(inf.speed, slope)
+    check_missile_spawn(mut g, th)
+}

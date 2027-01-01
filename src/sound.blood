@@ -1,0 +1,183 @@
+/// Sound effects: choosing and placing them (s_sound), and mixing them with the music.
+namespace doom
+
+/// Samples per second sent to the sound card.
+pub const MIXRATE: i32 = 44100
+priv const CHANNELS: u64 = 8
+priv const CLIPDIST: i32 = 1200 * FRACUNIT
+priv const NOWHERE: i32 = -1000000000
+priv const CLOSEDIST: i32 = 200 * FRACUNIT
+
+@derive(Copy)
+priv struct Channel {
+    /// 0 when nothing is playing.
+    sfx: i32 = 0
+    /// What makes the sound: an object plus one, minus a sector minus one, or 0 for the player.
+    origin: i32 = 0
+    /// Where the samples are in the WAD pool.
+    pos: i32 = 0
+    len: i32 = 0
+    /// Position in 16.16 fixed point, and its step for each output sample.
+    at: u64 = 0
+    step: u64 = 0
+    left: i32 = 0
+    right: i32 = 0
+}
+
+pub struct Sound {
+    /// Volume from the menu, 0 to 15.
+    volume: i32 = 8
+    chans: [Channel; 8]
+    /// Chip samples not yet used, and the position between them.
+    fm: Vec<i32> = []
+    fmat: u64 = 0
+}
+
+pub fn sound_new() -> Sound { Sound { chans: [Channel {}; 8] } }
+
+pub fn s_init(mut g: Game) { music_init(mut g) }
+
+/// Start a level: silence everything and start its music.
+pub fn s_start(mut g: Game) {
+    g.snd.chans = [Channel {}; 8]
+    g.mus.paused = false
+    let map = g.gamemap - 1
+    let song = if g.gamemode == MODE_COMMERCIAL { MUS_RUNNIN + map } else if g.gameepisode < 4 { MUS_E1M1 + (g.gameepisode - 1) * 9 + map } else { [MUS_E3M4, MUS_E3M2, MUS_E3M3, MUS_E1M5, MUS_E2M7, MUS_E2M4, MUS_E2M6, MUS_E2M5, MUS_E1M9][ix(map)] }
+    change_music(mut g, song, true)
+}
+
+priv fn origin_at(g: Game, origin: i32) -> (i32, i32) {
+    if origin > 0 { return (g.mobjs[ix(origin - 1)].x, g.mobjs[ix(origin - 1)].y) }
+    if origin == NOWHERE { return (0, 0) }
+    let s = g.sectors[ix(-origin - 1)]
+    (s.soundx, s.soundy)
+}
+
+/// Volume (0 to 127) and stereo position of a sound at a place; volume 0 is out of earshot.
+@overflow(wrap)
+priv fn place_sound(g: Game, origin: i32) -> (i32, i32) {
+    let full = g.snd.volume * 8
+    let me = g.players[ix(g.consoleplayer)].mo
+    if origin == 0 || origin == me + 1 || me < 0 { return (full, 128) }
+    let ear = g.mobjs[ix(me)]
+    let (x, y) = origin_at(g, origin)
+    let dx = iabs(ear.x - x)
+    let dy = iabs(ear.y - y)
+    let dist = dx + dy - (imin(dx, dy) >> 1)
+    if g.gamemap != 8 && dist > CLIPDIST { return (0, 128) }
+    let angle = point_to_angle2(ear.x, ear.y, x, y)
+    let turn = if angle > ear.angle { angle - ear.angle } else { angle + (0xffffffff - ear.angle) }
+    let sep = if x == ear.x && y == ear.y { 128 } else { 128 - (fixed_mul(96 * FRACUNIT, fsin(turn)) >> 16) }
+    if dist < CLOSEDIST { return (full, sep) }
+    if g.gamemap == 8 { return (15 + (full - 15) * ((CLIPDIST - imin(dist, CLIPDIST)) >> 16) / 1000, sep) }
+    (full * ((CLIPDIST - dist) >> 16) / 1000, sep)
+}
+
+priv fn set_channel(mut g: Game, c: u64, volume: i32, sep: i32) {
+    g.snd.chans[c].left = (254 - sep) * volume / 127
+    g.snd.chans[c].right = sep * volume / 127
+}
+
+/// Pick a channel for a new sound: a free one, one with the same origin, or a less important one.
+priv fn get_channel(g: Game, origin: i32, sfx: i32) -> i32 {
+    for c in 0..CHANNELS {
+        let ch = g.snd.chans[c]
+        if ch.sfx == 0 || (origin != 0 && ch.origin == origin) { return c.to_i32() }
+    }
+    for c in 0..CHANNELS {
+        if SFXINFO[ix(g.snd.chans[c].sfx)].priority >= SFXINFO[ix(sfx)].priority { return c.to_i32() }
+    }
+    -1
+}
+
+/// The lump of a sound effect; missing ones play the pistol, as in the original.
+priv fn sfx_lump(g: Game, sfx: i32) -> i32 {
+    let info = SFXINFO[ix(sfx)]
+    let n = check_num(g.wad, "DS${SFXNAMES[ix(if info.link != 0 { info.link } else { sfx })]}")
+    if n >= 0 { n } else { check_num(g.wad, "DSPISTOL") }
+}
+
+priv fn stop_origin(mut g: Game, origin: i32) {
+    for c in 0..CHANNELS {
+        if g.snd.chans[c].sfx != 0 && g.snd.chans[c].origin == origin {
+            g.snd.chans[c].sfx = 0
+            return
+        }
+    }
+}
+
+priv fn start_sound(mut g: Game, origin: i32, sfx: i32) {
+    if sfx <= 0 { return }
+    let (volume, sep) = place_sound(g, origin)
+    if volume <= 0 { return }
+    // The original drew a random pitch here and then ignored it. The draw still matters,
+    // because the status bar face uses the same random numbers.
+    if (sfx >= SFX_SAWUP && sfx <= SFX_SAWHIT) || (sfx != SFX_ITEMUP && sfx != SFX_TINK) { let _ = m_random(mut g) }
+    stop_origin(mut g, origin)
+    let slot = get_channel(g, origin, sfx)
+    if slot < 0 { return }
+    let c = ix(slot)
+    g.snd.chans[c].sfx = 0
+    let n = sfx_lump(g, sfx)
+    if n < 0 { return }
+    let lump = g.wad.lumps[ix(n)]
+    if lump.size < 48 || rdu16(g.wad.pool, lump.pos) != 3 { return }
+    // DMX leaves out the 16 padding bytes at each end.
+    let len = imin(rd32(g.wad.pool, lump.pos + 4), lump.size - 8) - 32
+    if len <= 0 { return }
+    let step = rdu16(g.wad.pool, lump.pos + 2).to_u64() * 65536 / MIXRATE.to_u64()
+    g.snd.chans[c] = Channel { sfx, origin, pos: lump.pos + 24, len, step }
+    set_channel(mut g, c, volume, sep)
+}
+
+pub fn sound_mobj(mut g: Game, mo: i32, sfx: i32) { start_sound(mut g, mo + 1, sfx) }
+pub fn sound_sector(mut g: Game, sec: i32, sfx: i32) { start_sound(mut g, -sec - 1, sfx) }
+/// Play a sound at the centre of the map.
+pub fn sound_nowhere(mut g: Game, sfx: i32) { start_sound(mut g, NOWHERE, sfx) }
+pub fn sound_global(mut g: Game, sfx: i32) { start_sound(mut g, 0, sfx) }
+pub fn stop_sound(mut g: Game, mo: i32) { stop_origin(mut g, mo + 1) }
+
+/// Move playing sounds along with what makes them. Call this once a tic.
+pub fn sound_update(mut g: Game) {
+    for c in 0..CHANNELS {
+        if g.snd.chans[c].sfx == 0 { continue }
+        let (volume, sep) = place_sound(g, g.snd.chans[c].origin)
+        if volume <= 0 { g.snd.chans[c].sfx = 0 } else { set_channel(mut g, c, volume, sep) }
+    }
+}
+
+/// Mix the next `count` stereo samples into `out` as 16-bit little-endian pairs.
+pub fn mix_audio(mut g: Game, mut out: Vec<u8>, count: i32) {
+    let step = OPLRATE.to_u64() * 65536 / MIXRATE.to_u64()
+    let need = (g.snd.fmat + count.to_u64() * step) / 65536 + 2
+    if g.snd.fm.len() < need { music_render(mut g.mus, g.wad.pool, mut g.snd.fm, (need - g.snd.fm.len()).to_i32()) }
+    for _i in 0..count {
+        let k = g.snd.fmat >> 16
+        let f = ((g.snd.fmat & 0xffff) >> 1).to_i32()
+        let a = g.snd.fm[k]
+        let music = a + (((g.snd.fm[k + 1] - a) * f) >> 15)
+        g.snd.fmat += step
+        let left = music
+        let right = music
+        for c in 0..CHANNELS {
+            let ch = g.snd.chans[c]
+            if ch.sfx == 0 { continue }
+            let p = (ch.at >> 16).to_i32()
+            if p >= ch.len { g.snd.chans[c].sfx = 0; continue }
+            let s0 = g.wad.pool[ix(ch.pos + p)].to_i32() - 128
+            let s1 = if p + 1 < ch.len { g.wad.pool[ix(ch.pos + p + 1)].to_i32() - 128 } else { s0 }
+            let s = s0 * 256 + (((s1 - s0) * (ch.at & 0xffff).to_i32()) >> 8)
+            left += s * ch.left / 255
+            right += s * ch.right / 255
+            g.snd.chans[c].at += ch.step
+        }
+        for v in [left, right] {
+            let s = imax(imin(v, 32767), -32768)
+            out.push((s & 255).to_u8())
+            out.push(((s >> 8) & 255).to_u8())
+        }
+    }
+    let drop = g.snd.fmat >> 16
+    g.snd.fm = g.snd.fm[drop..g.snd.fm.len()].to_vec()
+    g.snd.fmat &= 0xffff
+}

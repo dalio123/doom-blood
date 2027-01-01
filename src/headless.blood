@@ -1,0 +1,199 @@
+/// Runs without a window, used to compare this port with a reference engine.
+namespace doom
+
+/// Hash some rows of the screen.
+@overflow(wrap)
+priv fn hash_rows(g: Game, from: u64, to: u64) -> str {
+    let h: u32 = 2166136261
+    for i in (from * 320)..(to * 320) { h = (h ^ g.rend.screen[i].to_u32()) * 16777619 }
+    hex8(h)
+}
+
+/// Play a song without a window. Writes 16-bit mono chip samples, and a log of register writes.
+pub fn song_test(wad: str, song: i32, out: str, seconds: i32) needs { std.sys.Fs } fails { BadWad, std.sys.IoError } {
+    let g = game_new([std.sys.Fs.read(wad)?])?
+    stop_music(mut g)
+    g.mus = music_new()
+    g.mus.logging = true
+    music_init(mut g)
+    change_music(mut g, song, true)
+    let pcm: Vec<i32> = []
+    music_render(mut g.mus, g.wad.pool, mut pcm, seconds * OPLRATE)
+    let raw: Vec<u8> = []
+    for v in pcm {
+        raw.push((v & 255).to_u8())
+        raw.push(((v >> 8) & 255).to_u8())
+    }
+    let text: Vec<u8> = []
+    for (at, r, v) in g.mus.log { text.push_bytes(std.bytes.of_str("$at $r $v\n")[0..]) }
+    std.sys.Fs.write("$out.raw", raw)?
+    std.sys.Fs.write(out, text)?
+}
+
+/// Play one demo without a window, hashing every frame, and dump every `step`th frame raw.
+pub fn frame_demo(wad: str, demo: str, out: str, blocks: i32, step: i32) needs { std.sys.Fs } fails { BadWad, std.sys.IoError } {
+    let g = game_new([std.sys.Fs.read(wad)?])?
+    g.rend.setblocks = blocks
+    play_demo(mut g, demo)
+    g.singledemo = true
+    let text: Vec<u8> = []
+    let raw: Vec<u8> = []
+    // The reference engine draws its first frame after the second tic.
+    let n: i32 = -1
+    while !g.quit {
+        run_tic(mut g)
+        sound_update(mut g)
+        if g.quit { break }
+        if draw_frame(mut g) {
+            // Start and drop the melt, because it draws random numbers.
+            wipe_start(mut g)
+            g.rend.screen = g.rend.wipe_end.clone()
+            g.rend.wiping = false
+        }
+        if n < 0 {
+            // The reference never drew this frame, so its spectre noise starts from the top.
+            g.rend.fuzzpos = 0
+            n += 1
+            continue
+        }
+        text.push_bytes(std.bytes.of_str("$n s${g.gamestate} pal${g.rend.palette} top${hash_rows(g, 0, 10)} view${hash_rows(g, 10, 168)} bar${hash_rows(g, 168, 200)} r${g.rndindex} f${g.st.faceindex}\n")[0..])
+        if n % step == 0 { raw.push_bytes(g.rend.screen[0..]) }
+        n += 1
+    }
+    std.sys.Fs.write(out, text)?
+    std.sys.Fs.write("$out.raw", raw)?
+}
+
+/// Play one demo without a window and write one line per tic.
+pub fn trace_demo(wad: str, demo: str, out: str) needs { std.sys.Fs } fails { BadWad, std.sys.IoError } {
+    let g = game_new([std.sys.Fs.read(wad)?])?
+    play_demo(mut g, demo)
+    g.singledemo = true
+    let text: Vec<u8> = []
+    let n: i32 = 0
+    while !g.quit && n < 200000 {
+        run_tic(mut g)
+        if g.quit { break }
+        text.push_bytes(std.bytes.of_str("${trace_tic(g, n)}\n")[0..])
+        n += 1
+    }
+    std.sys.Fs.write(out, text)?
+}
+
+/// The key code of a name in a key script: a character, or a word such as `up`.
+priv fn key_code(name: str) -> i32 {
+    match name {
+        "up" => KEY_UPARROW
+        "down" => KEY_DOWNARROW
+        "left" => KEY_LEFTARROW
+        "right" => KEY_RIGHTARROW
+        "enter" => KEY_ENTER
+        "esc" => KEY_ESCAPE
+        "tab" => KEY_TAB
+        "bs" => KEY_BACKSPACE
+        "pause" => KEY_PAUSE
+        "shift" => KEY_SHIFT
+        "ctrl" => KEY_CTRL
+        "alt" => KEY_ALT
+        "space" => 32
+        "minus" => '-'
+        _ => if name.len() > 1 && name.byte(0) == 'F' {
+            let n = std.num.parse_i64(name[1..name.len()]) ?? 1
+            if n == 11 { KEY_F11 } else { KEY_F1 + n.to_i32() - 1 }
+        } else { name.byte(0).to_i32() }
+    }
+}
+
+/// Play a script of steps separated by commas, writing the screen (and its palette number)
+/// at each `shot`. A step is `N` to run N tics, `exit` to finish the level, `KEY` to tap a key, or `+KEY` and `-KEY`.
+pub fn play_script(wad: str, out: str, dir: str, script: str) needs { std.sys.Fs } fails { BadWad, std.sys.IoError } {
+    let g = game_new([std.sys.Fs.read(wad)?])?
+    read_slots(mut g, dir)
+    start_title(mut g)
+    let raw: Vec<u8> = []
+    let text: Vec<u8> = []
+    let pcm: Vec<u8> = []
+    for step in script.split(",") {
+        let n = std.num.parse_i64(step) ?? -1
+        if step == "shot" {
+            let _ = draw_frame(mut g)
+            raw.push_bytes(g.rend.screen[0..])
+            text.push_bytes(std.bytes.of_str("pal${g.rend.palette} ${trace_tic(g, g.gametic)}\n")[0..])
+        } else if step == "exit" {
+            exit_level(mut g)
+        } else if n > 9 || (n >= 0 && step.len() > 1) {
+            for _i in 0..n {
+                run_tic(mut g)
+                run_files(mut g, dir)
+                sound_update(mut g)
+                mix_audio(mut g, mut pcm, MIXRATE / 35)
+                if draw_frame(mut g) {
+                    wipe_start(mut g)
+                    while g.rend.wiping { wipe_step(mut g, 1) }
+                }
+            }
+        } else if step.len() > 1 && step.byte(0) == '+' {
+            key_event(mut g, key_code(step[1..step.len()]), true)
+        } else if step.len() > 1 && step.byte(0) == '-' {
+            key_event(mut g, key_code(step[1..step.len()]), false)
+        } else {
+            key_event(mut g, key_code(step), true)
+            run_tic(mut g)
+            run_files(mut g, dir)
+            key_event(mut g, key_code(step), false)
+        }
+        if g.quit { break }
+    }
+    text.push_bytes(std.bytes.of_str("quit ${g.quit}\n")[0..])
+    std.sys.Fs.write("$out.raw", raw)?
+    std.sys.Fs.write("$out.pcm", pcm)?
+    std.sys.Fs.write(out, text)?
+}
+
+/// Play a map with random input and every weapon, to look for crashes. Odd seeds walk through
+/// walls, and every run also exercises the automap, screen sizes, saving and loading.
+pub fn fuzz_map(wad: str, dir: str, episode: i32, map: i32, seed: i32, tics: i32) needs { std.sys.Fs, std.sys.Stdio } fails { BadWad, std.sys.IoError } {
+    let g = game_new([std.sys.Fs.read(wad)?])?
+    let r: u32 = (seed * 7919 + map * 104729 + episode * 31 + 1).to_u32()
+    init_new(mut g, 1 + seed % 4, episode, map)
+    if g.gamestate != GS_LEVEL { return }
+    g.usergame = true
+    let pcm: Vec<u8> = []
+    let keys: [i32; 12] = [KEY_UPARROW, KEY_UPARROW, KEY_LEFTARROW, KEY_RIGHTARROW, KEY_CTRL, KEY_CTRL, KEY_SHIFT, 32, 'a', 'd', KEY_DOWNARROW, 'e']
+    for t in 0..tics {
+        r = next_random(r)
+        if g.gamestate == GS_LEVEL && t % 35 == 0 {
+            g.players[0].cheats = CF_GODMODE | (if seed % 2 == 1 { CF_NOCLIP } else { 0 })
+            for i in 0..9u64 { g.players[0].weaponowned[i] = 1 }
+            for i in 0..4u64 { g.players[0].ammo[i] = 200 }
+            for i in 0..6u64 { g.players[0].cards[i] = 1 }
+            let _ = give_power(mut g, 0, ((r >> 8) % 6).to_i32())
+        }
+        if t % 5 == 0 { key_event(mut g, keys[((r >> 4) % 12).to_u64()], (r & 3) != 0) }
+        if t % 50 == 0 { key_event(mut g, 49 + ((r >> 12) % 8).to_i32(), (r & 4) != 0) }
+        mouse_event(mut g, ((r >> 16) % 61).to_i32() - 30, 0, 0)
+        if t % 400 == 399 { let _ = am_key(mut g, KEY_TAB, true) }
+        if t % 333 == 332 {
+            g.rend.setblocks = 3 + ((r >> 9) % 9).to_i32()
+            g.rend.lowdetail = (r & 64) != 0
+            g.rend.setsizeneeded = true
+        }
+        if t == tics / 2 { g.gameaction = GA_SAVEGAME }
+        if t == tics / 2 + 200 { g.gameaction = GA_LOADGAME }
+        run_files(mut g, dir)
+        run_tic(mut g)
+        if t % 600 == 599 { key_event(mut g, 32, true) }
+        sound_update(mut g)
+        mix_audio(mut g, mut pcm, MIXRATE / 35)
+        pcm.clear()
+        let _ = draw_frame(mut g)
+    }
+    std.sys.Stdio.eprintln("e${episode}m$map seed $seed ok, state ${g.gamestate} kills ${g.players[0].killcount}")
+}
+
+@overflow(wrap)
+priv fn next_random(r: u32) -> u32 {
+    let a = r ^ (r << 13)
+    let b = a ^ (a >> 17)
+    b ^ (b << 5)
+}

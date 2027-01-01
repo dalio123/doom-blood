@@ -1,0 +1,12 @@
+# Signing key: private, never commit
+keys/
+# Build output and game data
+dist/
+*.exe
+*.wasm
+*.apk
+*.ipa
+*.wad
+*.WAD
+*.dsg
+doom.cfg

@@ -1,0 +1,227 @@
+/// Level loading (p_setup).
+namespace doom
+
+/// Pool position and entry count of a map lump.
+priv fn map_lump(g: Game, base: i32, which: i32, size: i32) -> (i32, i32) {
+    let l = g.wad.lumps[ix(base + which)]
+    (l.pos, l.size / size)
+}
+
+pub fn map_name(mode: i32, episode: i32, map: i32) -> str {
+    if mode != MODE_COMMERCIAL { "E${episode}M$map" } else if map < 10 { "MAP0$map" } else { "MAP$map" }
+}
+
+priv fn unsigned_or_none(v: i32) -> i32 { if v == 0xffff { -1 } else { v } }
+
+@overflow(wrap)
+priv fn load_lines(mut g: Game, base: i32) {
+    let (lp, ln) = map_lump(g, base, 2, 14)
+    for i in 0..ln {
+        let p = lp + i * 14
+        let v1 = rdu16(g.wad.pool, p)
+        let v2 = rdu16(g.wad.pool, p + 2)
+        let a = g.vertexes[ix(v1)]
+        let b = g.vertexes[ix(v2)]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let s0 = unsigned_or_none(rdu16(g.wad.pool, p + 10))
+        let s1 = unsigned_or_none(rdu16(g.wad.pool, p + 12))
+        g.lines.push(Line {
+            v1, v2, dx, dy,
+            flags: rd16(g.wad.pool, p + 4),
+            special: rd16(g.wad.pool, p + 6),
+            tag: rd16(g.wad.pool, p + 8),
+            side0: s0,
+            side1: s1,
+            bbox: [imax(a.y, b.y), imin(a.y, b.y), imin(a.x, b.x), imax(a.x, b.x)],
+            slopetype: if dx == 0 { ST_VERTICAL } else if dy == 0 { ST_HORIZONTAL } else if fixed_div(dy, dx) > 0 { ST_POSITIVE } else { ST_NEGATIVE },
+            front: if s0 >= 0 { g.sides[ix(s0)].sector } else { -1 },
+            back: if s1 >= 0 { g.sides[ix(s1)].sector } else { -1 },
+        })
+    }
+}
+
+priv fn load_geometry(mut g: Game, base: i32) {
+    let (vp, vn) = map_lump(g, base, 4, 4)
+    for i in 0..vn { g.vertexes.push(Vertex { x: rd16(g.wad.pool, vp + i * 4) * 65536, y: rd16(g.wad.pool, vp + i * 4 + 2) * 65536 }) }
+    let (sp, sn) = map_lump(g, base, 8, 26)
+    for i in 0..sn {
+        let p = sp + i * 26
+        g.sectors.push(Sector {
+            floorheight: rd16(g.wad.pool, p) * 65536,
+            ceilingheight: rd16(g.wad.pool, p + 2) * 65536,
+            floorpic: flat_num(g.wad, name_at(g.wad.pool, p + 4)),
+            ceilingpic: flat_num(g.wad, name_at(g.wad.pool, p + 12)),
+            lightlevel: rd16(g.wad.pool, p + 20),
+            special: rd16(g.wad.pool, p + 22),
+            tag: rd16(g.wad.pool, p + 24),
+            blockbox: [0; 4],
+        })
+    }
+    let (dp, dn) = map_lump(g, base, 3, 30)
+    for i in 0..dn {
+        let p = dp + i * 30
+        g.sides.push(Side {
+            textureoffset: rd16(g.wad.pool, p) * 65536,
+            rowoffset: rd16(g.wad.pool, p + 2) * 65536,
+            toptexture: texture_num(g.wad, name_at(g.wad.pool, p + 4)),
+            bottomtexture: texture_num(g.wad, name_at(g.wad.pool, p + 12)),
+            midtexture: texture_num(g.wad, name_at(g.wad.pool, p + 20)),
+            sector: rdu16(g.wad.pool, p + 28),
+        })
+    }
+    load_lines(mut g, base)
+    let (np, nn) = map_lump(g, base, 7, 28)
+    for i in 0..nn {
+        let p = np + i * 28
+        let b: [i32; 8] = [0; 8]
+        for k in 0..8i32 { b[ix(k)] = rd16(g.wad.pool, p + 8 + k * 2) * 65536 }
+        g.nodes.push(Node {
+            x: rd16(g.wad.pool, p) * 65536,
+            y: rd16(g.wad.pool, p + 2) * 65536,
+            dx: rd16(g.wad.pool, p + 4) * 65536,
+            dy: rd16(g.wad.pool, p + 6) * 65536,
+            bbox0: [b[0], b[1], b[2], b[3]],
+            bbox1: [b[4], b[5], b[6], b[7]],
+            child0: rdu16(g.wad.pool, p + 24),
+            child1: rdu16(g.wad.pool, p + 26),
+        })
+    }
+    let (gp, gn) = map_lump(g, base, 5, 12)
+    for i in 0..gn {
+        let p = gp + i * 12
+        let line = rdu16(g.wad.pool, p + 6)
+        let side = rd16(g.wad.pool, p + 8)
+        let ld = g.lines[ix(line)]
+        let near = if side == 0 { ld.side0 } else { ld.side1 }
+        let far = if side == 0 { ld.side1 } else { ld.side0 }
+        g.segs.push(Seg {
+            v1: rdu16(g.wad.pool, p),
+            v2: rdu16(g.wad.pool, p + 2),
+            angle: rdu16(g.wad.pool, p + 4).to_u32() << 16,
+            offset: rd16(g.wad.pool, p + 10) * 65536,
+            side: near,
+            line,
+            front: g.sides[ix(near)].sector,
+            back: if (ld.flags & ML_TWOSIDED) != 0 && far >= 0 { g.sides[ix(far)].sector } else { -1 },
+        })
+    }
+    let (ssp, ssn) = map_lump(g, base, 6, 4)
+    for i in 0..ssn {
+        let first = rdu16(g.wad.pool, ssp + i * 4 + 2)
+        g.subsectors.push(Subsector { numlines: rdu16(g.wad.pool, ssp + i * 4), firstline: first, sector: g.segs[ix(first)].front })
+    }
+}
+
+priv fn load_blockmap(mut g: Game, base: i32) {
+    let (bp, bn) = map_lump(g, base, 10, 2)
+    for i in 0..bn { g.blockmap.push(rd16(g.wad.pool, bp + i * 2)) }
+    g.bmaporgx = g.blockmap[0] * 65536
+    g.bmaporgy = g.blockmap[1] * 65536
+    g.bmapwidth = g.blockmap[2]
+    g.bmapheight = g.blockmap[3]
+    g.blocklinks = Vec.filled(ix(g.bmapwidth * g.bmapheight), -1)
+    let r = g.wad.lumps[ix(base + 9)]
+    g.reject = g.wad.pool.slice(ix(r.pos), ix(r.pos + r.size))
+}
+
+/// List the lines around each sector, and find its sound origin and block bounds.
+@overflow(wrap)
+priv fn group_lines(mut g: Game) {
+    for s in 0..g.sectors.len().to_i32() {
+        let start = g.sectorlines.len().to_i32()
+        let b: [i32; 4] = [MININT, MAXINT, MAXINT, MININT]
+        for l in 0..g.lines.len().to_i32() {
+            let ld = g.lines[ix(l)]
+            if ld.front != s && ld.back != s { continue }
+            g.sectorlines.push(l)
+            b = [imax(b[0], ld.bbox[0]), imin(b[1], ld.bbox[1]), imin(b[2], ld.bbox[2]), imax(b[3], ld.bbox[3])]
+        }
+        let i = ix(s)
+        g.sectors[i].linestart = start
+        g.sectors[i].linecount = g.sectorlines.len().to_i32() - start
+        g.sectors[i].soundx = (b[BOXRIGHT] + b[BOXLEFT]) / 2
+        g.sectors[i].soundy = (b[BOXTOP] + b[BOXBOTTOM]) / 2
+        g.sectors[i].blockbox = [
+            imin((b[BOXTOP] - g.bmaporgy + MAXRADIUS) >> MAPBLOCKSHIFT, g.bmapheight - 1),
+            imax((b[BOXBOTTOM] - g.bmaporgy - MAXRADIUS) >> MAPBLOCKSHIFT, 0),
+            imax((b[BOXLEFT] - g.bmaporgx - MAXRADIUS) >> MAPBLOCKSHIFT, 0),
+            imin((b[BOXRIGHT] - g.bmaporgx + MAXRADIUS) >> MAPBLOCKSHIFT, g.bmapwidth - 1),
+        ]
+    }
+}
+
+priv fn load_things(mut g: Game, base: i32) {
+    let (tp, tn) = map_lump(g, base, 1, 10)
+    for i in 0..tn {
+        let p = tp + i * 10
+        let mt = MapThing { x: rd16(g.wad.pool, p), y: rd16(g.wad.pool, p + 2), angle: rd16(g.wad.pool, p + 4), kind: rd16(g.wad.pool, p + 6), options: rd16(g.wad.pool, p + 8) }
+        if g.gamemode != MODE_COMMERCIAL {
+            // The original stops loading at the first Doom II monster.
+            match mt.kind {
+                64 | 65 | 66 | 67 | 68 | 69 | 71 | 84 | 88 | 89 => { return }
+                _ => {}
+            }
+        }
+        spawn_map_thing(mut g, mt)
+    }
+}
+
+/// Forget everything that belongs to the previous level.
+pub fn clear_thinkers(mut g: Game) {
+    g.thinkers.clear()
+    g.thinkers.push(Thinker { func: TH_NONE, data: 0, next: 0, prev: 0 })
+    g.mobjs.clear()
+    g.doors.clear()
+    g.plats.clear()
+    g.ceilings.clear()
+    g.floors.clear()
+    g.lights.clear()
+    g.buttons.clear()
+}
+
+/// Load a map. False when the WAD doesn't have it.
+pub fn setup_level(mut g: Game, episode: i32, map: i32) -> bool {
+    let base = check_num(g.wad, map_name(g.gamemode, episode, map))
+    if base < 0 || ix(base + 10) >= g.wad.lumps.len() { return false }
+    g.totalkills = 0
+    g.totalitems = 0
+    g.totalsecret = 0
+    for i in 0..4u64 {
+        g.players[i].killcount = 0
+        g.players[i].secretcount = 0
+        g.players[i].itemcount = 0
+    }
+    g.players[ix(g.consoleplayer)].viewz = 1
+    s_start(mut g)
+    clear_thinkers(mut g)
+    g.vertexes.clear()
+    g.sectors.clear()
+    g.sides.clear()
+    g.lines.clear()
+    g.nodes.clear()
+    g.segs.clear()
+    g.subsectors.clear()
+    g.blockmap.clear()
+    g.sectorlines.clear()
+    g.scrollers.clear()
+    g.dmstarts.clear()
+    g.leveltime = 0
+    load_blockmap(mut g, base)
+    load_geometry(mut g, base)
+    group_lines(mut g)
+    g.bodyqueslot = 0
+    load_things(mut g, base)
+    if g.deathmatch != 0 {
+        for i in 0..MAXPLAYERS {
+            if g.playeringame[ix(i)] {
+                g.players[ix(i)].mo = -1
+                deathmatch_spawn(mut g, i)
+            }
+        }
+    }
+    g.iquehead = 0
+    g.iquetail = 0
+    spawn_specials(mut g)
+    true
+}

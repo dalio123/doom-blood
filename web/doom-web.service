@@ -1,0 +1,19 @@
+[Unit]
+Description=Doom in the browser, port 1993
+After=network.target
+
+[Service]
+ExecStart=/opt/doom/doom_server 1993 /opt/doom /opt/doom/DOOM.WAD
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

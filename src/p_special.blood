@@ -1,0 +1,1095 @@
+/// Moving sectors, lights, switches and line specials (p_spec, p_switch, p_doors, p_plats,
+/// p_ceilng, p_floor, p_lights, p_telept).
+namespace doom
+
+pub const DOOR_NORMAL: i32 = 0
+pub const DOOR_CLOSE30: i32 = 1
+pub const DOOR_CLOSE: i32 = 2
+pub const DOOR_OPEN: i32 = 3
+pub const DOOR_RAISEIN5: i32 = 4
+pub const DOOR_BLAZERAISE: i32 = 5
+pub const DOOR_BLAZEOPEN: i32 = 6
+pub const DOOR_BLAZECLOSE: i32 = 7
+
+pub const PLAT_PERPETUAL: i32 = 0
+pub const PLAT_DOWNWAITUP: i32 = 1
+pub const PLAT_RAISECHANGE: i32 = 2
+pub const PLAT_NEARESTCHANGE: i32 = 3
+pub const PLAT_BLAZEDWUS: i32 = 4
+priv const PS_UP: i32 = 0
+priv const PS_DOWN: i32 = 1
+priv const PS_WAITING: i32 = 2
+priv const PS_STASIS: i32 = 3
+
+pub const CL_LOWERTOFLOOR: i32 = 0
+pub const CL_RAISETOHIGHEST: i32 = 1
+pub const CL_LOWERANDCRUSH: i32 = 2
+pub const CL_CRUSHRAISE: i32 = 3
+pub const CL_FASTCRUSH: i32 = 4
+pub const CL_SILENTCRUSH: i32 = 5
+
+pub const FL_LOWER: i32 = 0
+pub const FL_LOWERTOLOWEST: i32 = 1
+pub const FL_TURBOLOWER: i32 = 2
+pub const FL_RAISE: i32 = 3
+pub const FL_RAISETONEAREST: i32 = 4
+pub const FL_RAISETOTEXTURE: i32 = 5
+pub const FL_LOWERANDCHANGE: i32 = 6
+pub const FL_RAISE24: i32 = 7
+pub const FL_RAISE24CHANGE: i32 = 8
+pub const FL_RAISECRUSH: i32 = 9
+pub const FL_RAISETURBO: i32 = 10
+pub const FL_DONUTRAISE: i32 = 11
+pub const FL_RAISE512: i32 = 12
+
+priv const MOVE_OK: i32 = 0
+priv const MOVE_CRUSHED: i32 = 1
+priv const MOVE_PASTDEST: i32 = 2
+
+@derive(Copy)
+pub struct Door { th: i32 = 0, sector: i32 = 0, kind: i32 = 0, topheight: i32 = 0, speed: i32 = 131072, direction: i32 = 0, topwait: i32 = 150, topcountdown: i32 = 0 }
+
+@derive(Copy)
+pub struct Plat { th: i32 = 0, sector: i32 = 0, kind: i32 = 0, speed: i32 = 65536, low: i32 = 0, high: i32 = 0, wait: i32 = 0, count: i32 = 0, status: i32 = 0, oldstatus: i32 = 0, tag: i32 = 0, active: bool = true }
+
+@derive(Copy)
+pub struct Ceiling { th: i32 = 0, sector: i32 = 0, kind: i32 = 0, bottomheight: i32 = 0, topheight: i32 = 0, speed: i32 = 65536, crush: bool = false, direction: i32 = 0, tag: i32 = 0, olddirection: i32 = 0, active: bool = true }
+
+@derive(Copy)
+pub struct Floor { th: i32 = 0, sector: i32 = 0, kind: i32 = 0, crush: bool = false, direction: i32 = 0, newspecial: i32 = 0, texture: i32 = 0, dest: i32 = 0, speed: i32 = 65536 }
+
+/// Any light effect. `up` and `down` are flash times, strobe times, or the glow direction.
+@derive(Copy)
+pub struct Light { th: i32 = 0, sector: i32 = 0, count: i32 = 0, maxlight: i32 = 0, minlight: i32 = 0, up: i32 = 0, down: i32 = 0 }
+
+@derive(Copy)
+pub struct Button { line: i32, place: i32, texture: i32, timer: i32 }
+
+@derive(Copy)
+pub struct Anim { istexture: bool, base: i32, count: i32 }
+
+priv const FLATANIMS: [str; 18] = ["NUKAGE1", "NUKAGE3", "FWATER1", "FWATER4", "SWATER1", "SWATER4", "LAVA1", "LAVA4", "BLOOD1", "BLOOD3", "RROCK05", "RROCK08", "SLIME01", "SLIME04", "SLIME05", "SLIME08", "SLIME09", "SLIME12"]
+priv const TEXANIMS: [str; 26] = ["BLODGR1", "BLODGR4", "SLADRIP1", "SLADRIP3", "BLODRIP1", "BLODRIP4", "FIREWALA", "FIREWALL", "GSTFONT1", "GSTFONT3", "FIRELAV3", "FIRELAVA", "FIREMAG1", "FIREMAG3", "FIREBLU1", "FIREBLU2", "ROCKRED1", "ROCKRED3", "BFALL1", "BFALL4", "SFALL1", "SFALL4", "WFALL1", "WFALL4", "DBRAIN1", "DBRAIN4"]
+/// Switch names without their `SW1` or `SW2` prefix: 19 shareware, 10 registered, 11 Doom II.
+priv const SWITCHES: [str; 40] = ["BRCOM", "BRN1", "BRN2", "BRNGN", "BROWN", "COMM", "COMP", "DIRT", "EXIT", "GRAY", "GRAY1", "METAL", "PIPE", "SLAD", "STARG", "STON1", "STON2", "STONE", "STRTN", "BLUE", "CMT", "GARG", "GSTON", "HOT", "LION", "SATYR", "SKIN", "VINE", "WOOD", "PANEL", "ROCK", "MET2", "WDMET", "BRIK", "MOD1", "ZIM", "STON6", "TEK", "MARB", "SKULL"]
+
+pub fn init_specials(mut g: Game) {
+    let i: u64 = 0
+    while i < 18 {
+        if check_num(g.wad, FLATANIMS[i]) >= 0 {
+            let a = flat_num(g.wad, name_of(FLATANIMS[i]))
+            let b = flat_num(g.wad, name_of(FLATANIMS[i + 1]))
+            if b > a { g.anims.push(Anim { istexture: false, base: a, count: b - a + 1 }) }
+        }
+        i += 2
+    }
+    i = 0
+    while i < 26 {
+        let a = check_texture(g.wad, name_of(TEXANIMS[i]))
+        let b = check_texture(g.wad, name_of(TEXANIMS[i + 1]))
+        if a >= 0 && b > a { g.anims.push(Anim { istexture: true, base: a, count: b - a + 1 }) }
+        i += 2
+    }
+    for s in SWITCHES {
+        let a = check_texture(g.wad, name_of("SW1$s"))
+        let b = check_texture(g.wad, name_of("SW2$s"))
+        if a > 0 && b > 0 {
+            g.switches.push(a)
+            g.switches.push(b)
+        }
+    }
+}
+
+// Sector queries.
+
+/// The sector on the other side of line `k` of `sec`, or -1.
+priv fn neighbor(g: Game, sec: i32, k: i32) -> i32 {
+    let ld = g.lines[ix(g.sectorlines[ix(g.sectors[ix(sec)].linestart + k)])]
+    if (ld.flags & ML_TWOSIDED) == 0 { return -1 }
+    if ld.front == sec { ld.back } else { ld.front }
+}
+
+priv fn lowest_floor(g: Game, sec: i32) -> i32 {
+    let v = g.sectors[ix(sec)].floorheight
+    for k in 0..g.sectors[ix(sec)].linecount {
+        let o = neighbor(g, sec, k)
+        if o >= 0 { v = imin(v, g.sectors[ix(o)].floorheight) }
+    }
+    v
+}
+
+priv fn highest_floor(g: Game, sec: i32) -> i32 {
+    let v = -500 * FRACUNIT
+    for k in 0..g.sectors[ix(sec)].linecount {
+        let o = neighbor(g, sec, k)
+        if o >= 0 { v = imax(v, g.sectors[ix(o)].floorheight) }
+    }
+    v
+}
+
+priv fn next_highest_floor(g: Game, sec: i32) -> i32 {
+    let cur = g.sectors[ix(sec)].floorheight
+    let v = MAXINT
+    for k in 0..g.sectors[ix(sec)].linecount {
+        let o = neighbor(g, sec, k)
+        if o >= 0 && g.sectors[ix(o)].floorheight > cur { v = imin(v, g.sectors[ix(o)].floorheight) }
+    }
+    if v == MAXINT { cur } else { v }
+}
+
+priv fn lowest_ceiling(g: Game, sec: i32) -> i32 {
+    let v = MAXINT
+    for k in 0..g.sectors[ix(sec)].linecount {
+        let o = neighbor(g, sec, k)
+        if o >= 0 { v = imin(v, g.sectors[ix(o)].ceilingheight) }
+    }
+    v
+}
+
+priv fn highest_ceiling(g: Game, sec: i32) -> i32 {
+    let v: i32 = 0
+    for k in 0..g.sectors[ix(sec)].linecount {
+        let o = neighbor(g, sec, k)
+        if o >= 0 { v = imax(v, g.sectors[ix(o)].ceilingheight) }
+    }
+    v
+}
+
+priv fn min_light(g: Game, sec: i32, max: i32) -> i32 {
+    let v = max
+    for k in 0..g.sectors[ix(sec)].linecount {
+        let o = neighbor(g, sec, k)
+        if o >= 0 { v = imin(v, g.sectors[ix(o)].lightlevel) }
+    }
+    v
+}
+
+/// The next sector after `start` with this tag, or -1.
+priv fn next_tagged(g: Game, tag: i32, start: i32) -> i32 {
+    for i in (start + 1)..g.sectors.len().to_i32() {
+        if g.sectors[ix(i)].tag == tag { return i }
+    }
+    -1
+}
+
+// Planes.
+
+@overflow(wrap)
+priv fn set_plane(mut g: Game, sec: i32, ceiling: bool, h: i32) {
+    if ceiling { g.sectors[ix(sec)].ceilingheight = h } else { g.sectors[ix(sec)].floorheight = h }
+}
+
+@overflow(wrap)
+priv fn move_plane(mut g: Game, sec: i32, speed: i32, dest: i32, crush: bool, ceiling: bool, dir: i32) -> i32 {
+    let last = if ceiling { g.sectors[ix(sec)].ceilingheight } else { g.sectors[ix(sec)].floorheight }
+    let next = last + dir * speed
+    if (dir < 0 && next < dest) || (dir > 0 && next > dest) {
+        set_plane(mut g, sec, ceiling, dest)
+        if change_sector(mut g, sec, crush) {
+            set_plane(mut g, sec, ceiling, last)
+            change_sector(mut g, sec, crush)
+        }
+        return MOVE_PASTDEST
+    }
+    if dir == 0 { return MOVE_OK }
+    set_plane(mut g, sec, ceiling, next)
+    if !change_sector(mut g, sec, crush) || (ceiling && dir > 0) { return MOVE_OK }
+    if !crush || (!ceiling && dir < 0) {
+        set_plane(mut g, sec, ceiling, last)
+        change_sector(mut g, sec, crush)
+    }
+    MOVE_CRUSHED
+}
+
+/// Free a sector and drop the thinker that was moving it.
+priv fn finish(mut g: Game, sec: i32, th: i32) {
+    g.sectors[ix(sec)].specialdata = 0
+    remove_thinker(mut g, th)
+}
+
+// Doors.
+
+pub fn t_vertical_door(mut g: Game, id: i32) {
+    let i = ix(id)
+    let d = g.doors[i]
+    match d.direction {
+        0 => {
+            g.doors[i].topcountdown -= 1
+            if d.topcountdown != 1 { return }
+            if d.kind == DOOR_BLAZERAISE {
+                g.doors[i].direction = -1
+                sound_sector(mut g, d.sector, SFX_BDCLS)
+            } else if d.kind == DOOR_NORMAL {
+                g.doors[i].direction = -1
+                sound_sector(mut g, d.sector, SFX_DORCLS)
+            } else if d.kind == DOOR_CLOSE30 {
+                g.doors[i].direction = 1
+                sound_sector(mut g, d.sector, SFX_DOROPN)
+            }
+        }
+        2 => {
+            g.doors[i].topcountdown -= 1
+            if d.topcountdown == 1 && d.kind == DOOR_RAISEIN5 {
+                g.doors[i].direction = 1
+                g.doors[i].kind = DOOR_NORMAL
+                sound_sector(mut g, d.sector, SFX_DOROPN)
+            }
+        }
+        -1 => {
+            let floor = g.sectors[ix(d.sector)].floorheight
+            let res = move_plane(mut g, d.sector, d.speed, floor, false, true, -1)
+            if res == MOVE_PASTDEST {
+                match d.kind {
+                    DOOR_BLAZERAISE | DOOR_BLAZECLOSE => {
+                        finish(mut g, d.sector, d.th)
+                        sound_sector(mut g, d.sector, SFX_BDCLS)
+                    }
+                    DOOR_NORMAL | DOOR_CLOSE => finish(mut g, d.sector, d.th)
+                    DOOR_CLOSE30 => {
+                        g.doors[i].direction = 0
+                        g.doors[i].topcountdown = 35 * 30
+                    }
+                    _ => {}
+                }
+            } else if res == MOVE_CRUSHED && d.kind != DOOR_BLAZECLOSE && d.kind != DOOR_CLOSE {
+                g.doors[i].direction = 1
+                sound_sector(mut g, d.sector, SFX_DOROPN)
+            }
+        }
+        _ => {
+            if move_plane(mut g, d.sector, d.speed, d.topheight, false, true, 1) == MOVE_PASTDEST {
+                match d.kind {
+                    DOOR_BLAZERAISE | DOOR_NORMAL => {
+                        g.doors[i].direction = 0
+                        g.doors[i].topcountdown = d.topwait
+                    }
+                    DOOR_CLOSE30 | DOOR_BLAZEOPEN | DOOR_OPEN => finish(mut g, d.sector, d.th)
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+priv fn add_door(mut g: Game, door: Door) {
+    let id = g.doors.len().to_i32()
+    let th = add_thinker(mut g, TH_DOOR, id)
+    g.doors.push(door)
+    g.doors[ix(id)].th = th
+    g.sectors[ix(door.sector)].specialdata = th
+}
+
+@overflow(wrap)
+pub fn ev_do_door(mut g: Game, tag: i32, kind: i32) -> bool {
+    let sec = next_tagged(g, tag, -1)
+    let rtn = false
+    while sec >= 0 {
+        if g.sectors[ix(sec)].specialdata == 0 {
+            rtn = true
+            let ceil = g.sectors[ix(sec)].ceilingheight
+            let top = lowest_ceiling(g, sec) - 4 * FRACUNIT
+            let blaze = kind == DOOR_BLAZECLOSE || kind == DOOR_BLAZERAISE || kind == DOOR_BLAZEOPEN
+            let closing = kind == DOOR_BLAZECLOSE || kind == DOOR_CLOSE || kind == DOOR_CLOSE30
+            if kind == DOOR_CLOSE30 { top = ceil }
+            add_door(mut g, Door { sector: sec, kind, topheight: top, speed: if blaze { 8 * FRACUNIT } else { 2 * FRACUNIT }, direction: if closing { -1 } else { 1 } })
+            if closing {
+                sound_sector(mut g, sec, if blaze { SFX_BDCLS } else { SFX_DORCLS })
+            } else if top != ceil {
+                sound_sector(mut g, sec, if blaze { SFX_BDOPN } else { SFX_DOROPN })
+            }
+        }
+        sec = next_tagged(g, tag, sec)
+    }
+    rtn
+}
+
+/// Whether the player holds the card or skull of a colour (0 blue, 1 yellow, 2 red).
+priv fn has_key(mut g: Game, p: i32, color: i32, text: str) -> bool {
+    if p < 0 { return false }
+    if g.players[ix(p)].cards[ix(color)] != 0 || g.players[ix(p)].cards[ix(color + 3)] != 0 { return true }
+    set_message(mut g, p, text)
+    sound_global(mut g, SFX_OOF)
+    false
+}
+
+priv fn ev_locked_door(mut g: Game, l: i32, mo: i32) -> bool {
+    let p = g.mobjs[ix(mo)].player
+    let ld = g.lines[ix(l)]
+    let ok = match ld.special {
+        99 | 133 => has_key(mut g, p, 0, TXT_PD_BLUEO)
+        134 | 135 => has_key(mut g, p, 2, TXT_PD_REDO)
+        _ => has_key(mut g, p, 1, TXT_PD_YELLOWO)
+    }
+    ok && ev_do_door(mut g, ld.tag, DOOR_BLAZEOPEN)
+}
+
+@overflow(wrap)
+priv fn ev_vertical_door(mut g: Game, l: i32, mo: i32) {
+    let ld = g.lines[ix(l)]
+    let p = g.mobjs[ix(mo)].player
+    let ok = match ld.special {
+        26 | 32 => has_key(mut g, p, 0, TXT_PD_BLUEK)
+        27 | 34 => has_key(mut g, p, 1, TXT_PD_YELLOWK)
+        28 | 33 => has_key(mut g, p, 2, TXT_PD_REDK)
+        _ => true
+    }
+    if !ok || ld.side1 < 0 { return }
+    let sec = g.sides[ix(ld.side1)].sector
+    let sd = g.sectors[ix(sec)].specialdata
+    let sp = ld.special
+    if sd != 0 && (sp == 1 || (sp >= 26 && sp <= 28) || sp == 117) {
+        let t = g.thinkers[ix(sd)]
+        if t.func == TH_DOOR {
+            if g.doors[ix(t.data)].direction == -1 {
+                g.doors[ix(t.data)].direction = 1
+            } else if p >= 0 {
+                g.doors[ix(t.data)].direction = -1
+            }
+        }
+        return
+    }
+    let blaze = sp == 117 || sp == 118
+    sound_sector(mut g, sec, if blaze { SFX_BDOPN } else { SFX_DOROPN })
+    let once = (sp >= 31 && sp <= 34) || sp == 118
+    if once { g.lines[ix(l)].special = 0 }
+    let kind = if sp == 117 { DOOR_BLAZERAISE } else if sp == 118 { DOOR_BLAZEOPEN } else if once { DOOR_OPEN } else { DOOR_NORMAL }
+    let top = lowest_ceiling(g, sec) - 4 * FRACUNIT
+    add_door(mut g, Door { sector: sec, kind, topheight: top, speed: if blaze { 8 * FRACUNIT } else { 2 * FRACUNIT }, direction: 1 })
+}
+
+// Platforms.
+
+pub fn t_plat_raise(mut g: Game, id: i32) {
+    let i = ix(id)
+    let p = g.plats[i]
+    match p.status {
+        PS_UP => {
+            let res = move_plane(mut g, p.sector, p.speed, p.high, false, false, 1)
+            if (p.kind == PLAT_RAISECHANGE || p.kind == PLAT_NEARESTCHANGE) && (g.leveltime & 7) == 0 { sound_sector(mut g, p.sector, SFX_STNMOV) }
+            if res == MOVE_CRUSHED {
+                g.plats[i].count = p.wait
+                g.plats[i].status = PS_DOWN
+                sound_sector(mut g, p.sector, SFX_PSTART)
+            } else if res == MOVE_PASTDEST {
+                g.plats[i].count = p.wait
+                g.plats[i].status = PS_WAITING
+                sound_sector(mut g, p.sector, SFX_PSTOP)
+                if p.kind != PLAT_PERPETUAL {
+                    g.plats[i].active = false
+                    finish(mut g, p.sector, p.th)
+                }
+            }
+        }
+        PS_DOWN => {
+            if move_plane(mut g, p.sector, p.speed, p.low, false, false, -1) == MOVE_PASTDEST {
+                g.plats[i].count = p.wait
+                g.plats[i].status = PS_WAITING
+                sound_sector(mut g, p.sector, SFX_PSTOP)
+            }
+        }
+        PS_WAITING => {
+            g.plats[i].count = p.count - 1
+            if p.count == 1 {
+                g.plats[i].status = if g.sectors[ix(p.sector)].floorheight == p.low { PS_UP } else { PS_DOWN }
+                sound_sector(mut g, p.sector, SFX_PSTART)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn ev_do_plat(mut g: Game, l: i32, kind: i32, amount: i32) -> bool {
+    let ld = g.lines[ix(l)]
+    if kind == PLAT_PERPETUAL {
+        for i in 0..g.plats.len() {
+            let p = g.plats[i]
+            if p.active && p.tag == ld.tag && p.status == PS_STASIS {
+                g.plats[i].status = p.oldstatus
+                g.thinkers[ix(p.th)].func = TH_PLAT
+            }
+        }
+    }
+    let sec = next_tagged(g, ld.tag, -1)
+    let rtn = false
+    while sec >= 0 {
+        let s = ix(sec)
+        if g.sectors[s].specialdata == 0 {
+            rtn = true
+            let id = g.plats.len().to_i32()
+            let th = add_thinker(mut g, TH_PLAT, id)
+            g.sectors[s].specialdata = th
+            let floor = g.sectors[s].floorheight
+            let p = Plat { th, sector: sec, kind, tag: ld.tag, low: 0, high: floor, wait: 105, status: PS_DOWN }
+            let sound = SFX_PSTART
+            if kind == PLAT_NEARESTCHANGE || kind == PLAT_RAISECHANGE {
+                p.speed = FRACUNIT / 2
+                g.sectors[s].floorpic = g.sectors[ix(g.sides[ix(ld.side0)].sector)].floorpic
+                p.wait = 0
+                p.status = PS_UP
+                sound = SFX_STNMOV
+                if kind == PLAT_NEARESTCHANGE {
+                    p.high = next_highest_floor(g, sec)
+                    g.sectors[s].special = 0
+                } else {
+                    p.high = floor + amount * FRACUNIT
+                }
+            } else {
+                p.low = lowest_floor(g, sec)
+                p.speed = if kind == PLAT_DOWNWAITUP { 4 * FRACUNIT } else if kind == PLAT_BLAZEDWUS { 8 * FRACUNIT } else { FRACUNIT }
+                if kind == PLAT_PERPETUAL {
+                    p.high = imax(highest_floor(g, sec), floor)
+                    p.status = p_random(mut g) & 1
+                }
+            }
+            sound_sector(mut g, sec, sound)
+            g.plats.push(p)
+        }
+        sec = next_tagged(g, ld.tag, sec)
+    }
+    rtn
+}
+
+priv fn ev_stop_plat(mut g: Game, tag: i32) {
+    for i in 0..g.plats.len() {
+        let p = g.plats[i]
+        if p.active && p.status != PS_STASIS && p.tag == tag {
+            g.plats[i].oldstatus = p.status
+            g.plats[i].status = PS_STASIS
+            g.thinkers[ix(p.th)].func = TH_NONE
+        }
+    }
+}
+
+// Ceilings.
+
+pub fn t_move_ceiling(mut g: Game, id: i32) {
+    let i = ix(id)
+    let c = g.ceilings[i]
+    if c.direction == 0 { return }
+    let up = c.direction > 0
+    let res = move_plane(mut g, c.sector, c.speed, if up { c.topheight } else { c.bottomheight }, !up && c.crush, true, c.direction)
+    if (g.leveltime & 7) == 0 && c.kind != CL_SILENTCRUSH { sound_sector(mut g, c.sector, SFX_STNMOV) }
+    if res == MOVE_PASTDEST {
+        match c.kind {
+            CL_SILENTCRUSH | CL_CRUSHRAISE | CL_FASTCRUSH => {
+                if c.kind == CL_SILENTCRUSH { sound_sector(mut g, c.sector, SFX_PSTOP) }
+                if !up && c.kind != CL_FASTCRUSH { g.ceilings[i].speed = FRACUNIT }
+                g.ceilings[i].direction = 0 - c.direction
+            }
+            _ => {
+                if up == (c.kind == CL_RAISETOHIGHEST) {
+                    g.ceilings[i].active = false
+                    finish(mut g, c.sector, c.th)
+                }
+            }
+        }
+    } else if res == MOVE_CRUSHED && !up && (c.kind == CL_SILENTCRUSH || c.kind == CL_CRUSHRAISE || c.kind == CL_LOWERANDCRUSH) {
+        g.ceilings[i].speed = FRACUNIT / 8
+    }
+}
+
+priv fn ev_do_ceiling(mut g: Game, tag: i32, kind: i32) -> bool {
+    let crusher = kind == CL_FASTCRUSH || kind == CL_SILENTCRUSH || kind == CL_CRUSHRAISE
+    if crusher {
+        for i in 0..g.ceilings.len() {
+            let c = g.ceilings[i]
+            if c.active && c.tag == tag && c.direction == 0 {
+                g.ceilings[i].direction = c.olddirection
+                g.thinkers[ix(c.th)].func = TH_CEILING
+            }
+        }
+    }
+    let sec = next_tagged(g, tag, -1)
+    let rtn = false
+    while sec >= 0 {
+        let s = g.sectors[ix(sec)]
+        if s.specialdata == 0 {
+            rtn = true
+            let id = g.ceilings.len().to_i32()
+            let th = add_thinker(mut g, TH_CEILING, id)
+            g.sectors[ix(sec)].specialdata = th
+            let c = Ceiling { th, sector: sec, kind, tag, crush: crusher, direction: -1, topheight: s.ceilingheight, bottomheight: s.floorheight }
+            if kind == CL_RAISETOHIGHEST {
+                c.topheight = highest_ceiling(g, sec)
+                c.direction = 1
+            } else if kind != CL_LOWERTOFLOOR {
+                c.bottomheight = s.floorheight + 8 * FRACUNIT
+            }
+            if kind == CL_FASTCRUSH { c.speed = 2 * FRACUNIT }
+            g.ceilings.push(c)
+        }
+        sec = next_tagged(g, tag, sec)
+    }
+    rtn
+}
+
+priv fn ev_ceiling_stop(mut g: Game, tag: i32) {
+    for i in 0..g.ceilings.len() {
+        let c = g.ceilings[i]
+        if c.active && c.tag == tag && c.direction != 0 {
+            g.ceilings[i].olddirection = c.direction
+            g.ceilings[i].direction = 0
+            g.thinkers[ix(c.th)].func = TH_NONE
+        }
+    }
+}
+
+// Floors.
+
+pub fn t_move_floor(mut g: Game, id: i32) {
+    let f = g.floors[ix(id)]
+    let res = move_plane(mut g, f.sector, f.speed, f.dest, f.crush, false, f.direction)
+    if (g.leveltime & 7) == 0 { sound_sector(mut g, f.sector, SFX_STNMOV) }
+    if res != MOVE_PASTDEST { return }
+    if (f.direction == 1 && f.kind == FL_DONUTRAISE) || (f.direction == -1 && f.kind == FL_LOWERANDCHANGE) {
+        g.sectors[ix(f.sector)].special = f.newspecial
+        g.sectors[ix(f.sector)].floorpic = f.texture
+    }
+    finish(mut g, f.sector, f.th)
+    sound_sector(mut g, f.sector, SFX_PSTOP)
+}
+
+priv fn add_floor(mut g: Game, floor: Floor) {
+    let id = g.floors.len().to_i32()
+    let th = add_thinker(mut g, TH_FLOOR, id)
+    g.floors.push(floor)
+    g.floors[ix(id)].th = th
+    g.sectors[ix(floor.sector)].specialdata = th
+}
+
+/// Height of the shortest lower texture around a sector.
+priv fn shortest_texture(g: Game, sec: i32) -> i32 {
+    let min = MAXINT
+    for k in 0..g.sectors[ix(sec)].linecount {
+        let ld = g.lines[ix(g.sectorlines[ix(g.sectors[ix(sec)].linestart + k)])]
+        if (ld.flags & ML_TWOSIDED) == 0 || ld.side1 < 0 { continue }
+        min = imin(min, g.wad.texheight[ix(g.sides[ix(ld.side0)].bottomtexture)])
+        min = imin(min, g.wad.texheight[ix(g.sides[ix(ld.side1)].bottomtexture)])
+    }
+    min
+}
+
+/// Start floors with this tag. `line` supplies the model sector for type changes.
+@overflow(wrap)
+pub fn ev_do_floor(mut g: Game, tag: i32, line: i32, kind: i32) -> bool {
+    let sec = next_tagged(g, tag, -1)
+    let rtn = false
+    while sec >= 0 {
+        let s = g.sectors[ix(sec)]
+        if s.specialdata == 0 {
+            rtn = true
+            let f = Floor { sector: sec, kind, direction: 1 }
+            match kind {
+                FL_LOWER => {
+                    f.direction = -1
+                    f.dest = highest_floor(g, sec)
+                }
+                FL_LOWERTOLOWEST => {
+                    f.direction = -1
+                    f.dest = lowest_floor(g, sec)
+                }
+                FL_TURBOLOWER => {
+                    f.direction = -1
+                    f.speed = 4 * FRACUNIT
+                    f.dest = highest_floor(g, sec)
+                    if f.dest != s.floorheight { f.dest += 8 * FRACUNIT }
+                }
+                FL_RAISE | FL_RAISECRUSH => {
+                    f.crush = kind == FL_RAISECRUSH
+                    f.dest = imin(lowest_ceiling(g, sec), s.ceilingheight)
+                    if f.crush { f.dest -= 8 * FRACUNIT }
+                }
+                FL_RAISETURBO => {
+                    f.speed = 4 * FRACUNIT
+                    f.dest = next_highest_floor(g, sec)
+                }
+                FL_RAISETONEAREST => { f.dest = next_highest_floor(g, sec) }
+                FL_RAISE24 => { f.dest = s.floorheight + 24 * FRACUNIT }
+                FL_RAISE512 => { f.dest = s.floorheight + 512 * FRACUNIT }
+                FL_RAISE24CHANGE => {
+                    f.dest = s.floorheight + 24 * FRACUNIT
+                    let m = g.sectors[ix(g.lines[ix(line)].front)]
+                    g.sectors[ix(sec)].floorpic = m.floorpic
+                    g.sectors[ix(sec)].special = m.special
+                }
+                FL_RAISETOTEXTURE => { f.dest = s.floorheight + shortest_texture(g, sec) }
+                _ => {
+                    f.direction = -1
+                    f.dest = lowest_floor(g, sec)
+                    f.texture = s.floorpic
+                    for k in 0..s.linecount {
+                        let o = neighbor(g, sec, k)
+                        if o >= 0 && g.sectors[ix(o)].floorheight == f.dest {
+                            f.texture = g.sectors[ix(o)].floorpic
+                            f.newspecial = g.sectors[ix(o)].special
+                            break
+                        }
+                    }
+                }
+            }
+            add_floor(mut g, f)
+        }
+        sec = next_tagged(g, tag, sec)
+    }
+    rtn
+}
+
+priv fn ev_build_stairs(mut g: Game, tag: i32, turbo: bool) -> bool {
+    let speed = if turbo { 4 * FRACUNIT } else { FRACUNIT / 4 }
+    let step = if turbo { 16 * FRACUNIT } else { 8 * FRACUNIT }
+    let sec = next_tagged(g, tag, -1)
+    let rtn = false
+    while sec >= 0 {
+        if g.sectors[ix(sec)].specialdata == 0 {
+            rtn = true
+            let height = g.sectors[ix(sec)].floorheight + step
+            let texture = g.sectors[ix(sec)].floorpic
+            add_floor(mut g, Floor { sector: sec, direction: 1, speed, dest: height })
+            let more = true
+            while more {
+                more = false
+                let cur = g.sectors[ix(sec)]
+                for k in 0..cur.linecount {
+                    let ld = g.lines[ix(g.sectorlines[ix(cur.linestart + k)])]
+                    if (ld.flags & ML_TWOSIDED) == 0 || ld.front != sec || ld.back < 0 { continue }
+                    if g.sectors[ix(ld.back)].floorpic != texture { continue }
+                    height += step
+                    if g.sectors[ix(ld.back)].specialdata != 0 { continue }
+                    // The search for the next tagged sector continues from the last step.
+                    sec = ld.back
+                    add_floor(mut g, Floor { sector: sec, direction: 1, speed, dest: height })
+                    more = true
+                    break
+                }
+            }
+        }
+        sec = next_tagged(g, tag, sec)
+    }
+    rtn
+}
+
+priv fn ev_do_donut(mut g: Game, tag: i32) -> bool {
+    let s1 = next_tagged(g, tag, -1)
+    let rtn = false
+    while s1 >= 0 {
+        if g.sectors[ix(s1)].specialdata == 0 && g.sectors[ix(s1)].linecount > 0 {
+            rtn = true
+            let s2 = neighbor(g, s1, 0)
+            if s2 >= 0 {
+                for k in 0..g.sectors[ix(s2)].linecount {
+                    let s3 = g.lines[ix(g.sectorlines[ix(g.sectors[ix(s2)].linestart + k)])].back
+                    if s3 < 0 || s3 == s1 { continue }
+                    let m = g.sectors[ix(s3)]
+                    add_floor(mut g, Floor { sector: s2, kind: FL_DONUTRAISE, direction: 1, speed: FRACUNIT / 2, texture: m.floorpic, dest: m.floorheight })
+                    add_floor(mut g, Floor { sector: s1, kind: FL_LOWER, direction: -1, speed: FRACUNIT / 2, dest: m.floorheight })
+                    break
+                }
+            }
+        }
+        s1 = next_tagged(g, tag, s1)
+    }
+    rtn
+}
+
+// Lights.
+
+priv fn add_light(mut g: Game, func: i32, light: Light) {
+    let th = add_thinker(mut g, func, g.lights.len().to_i32())
+    let l = light
+    l.th = th
+    g.lights.push(l)
+    g.sectors[ix(light.sector)].special = 0
+}
+
+pub fn t_fire_flicker(mut g: Game, id: i32) {
+    let i = ix(id)
+    g.lights[i].count -= 1
+    if g.lights[i].count != 0 { return }
+    let l = g.lights[i]
+    let amount = (p_random(mut g) & 3) * 16
+    let s = ix(l.sector)
+    g.sectors[s].lightlevel = if g.sectors[s].lightlevel - amount < l.minlight { l.minlight } else { l.maxlight - amount }
+    g.lights[i].count = 4
+}
+
+pub fn t_light_flash(mut g: Game, id: i32) {
+    let i = ix(id)
+    g.lights[i].count -= 1
+    if g.lights[i].count != 0 { return }
+    let l = g.lights[i]
+    let bright = g.sectors[ix(l.sector)].lightlevel == l.maxlight
+    g.sectors[ix(l.sector)].lightlevel = if bright { l.minlight } else { l.maxlight }
+    let r = p_random(mut g) & (if bright { l.down } else { l.up })
+    g.lights[i].count = r + 1
+}
+
+pub fn t_strobe_flash(mut g: Game, id: i32) {
+    let i = ix(id)
+    g.lights[i].count -= 1
+    if g.lights[i].count != 0 { return }
+    let l = g.lights[i]
+    let dark = g.sectors[ix(l.sector)].lightlevel == l.minlight
+    g.sectors[ix(l.sector)].lightlevel = if dark { l.maxlight } else { l.minlight }
+    g.lights[i].count = if dark { l.up } else { l.down }
+}
+
+pub fn t_glow(mut g: Game, id: i32) {
+    let i = ix(id)
+    let l = g.lights[i]
+    let s = ix(l.sector)
+    let v = g.sectors[s].lightlevel + l.up * 8
+    if (l.up < 0 && v <= l.minlight) || (l.up > 0 && v >= l.maxlight) {
+        g.lights[i].up = 0 - l.up
+    } else {
+        g.sectors[s].lightlevel = v
+    }
+}
+
+priv fn spawn_strobe(mut g: Game, sec: i32, dark: i32, sync: bool) {
+    let max = g.sectors[ix(sec)].lightlevel
+    let min = min_light(g, sec, max)
+    if min == max { min = 0 }
+    let count = if sync { 1 } else { (p_random(mut g) & 7) + 1 }
+    add_light(mut g, TH_STROBE, Light { sector: sec, count, maxlight: max, minlight: min, up: 5, down: dark })
+}
+
+priv fn ev_start_strobing(mut g: Game, tag: i32) {
+    let sec = next_tagged(g, tag, -1)
+    while sec >= 0 {
+        if g.sectors[ix(sec)].specialdata == 0 { spawn_strobe(mut g, sec, 35, false) }
+        sec = next_tagged(g, tag, sec)
+    }
+}
+
+priv fn ev_lights_off(mut g: Game, tag: i32) {
+    for s in 0..g.sectors.len().to_i32() {
+        if g.sectors[ix(s)].tag == tag { g.sectors[ix(s)].lightlevel = min_light(g, s, g.sectors[ix(s)].lightlevel) }
+    }
+}
+
+/// Set tagged sectors to a light level. 0 means the brightest neighbour.
+priv fn ev_light_on(mut g: Game, tag: i32, level: i32) {
+    let bright = level
+    for s in 0..g.sectors.len().to_i32() {
+        if g.sectors[ix(s)].tag != tag { continue }
+        if bright == 0 {
+            for k in 0..g.sectors[ix(s)].linecount {
+                let o = neighbor(g, s, k)
+                if o >= 0 { bright = imax(bright, g.sectors[ix(o)].lightlevel) }
+            }
+        }
+        g.sectors[ix(s)].lightlevel = bright
+    }
+}
+
+// Teleporters.
+
+@overflow(wrap)
+priv fn ev_teleport(mut g: Game, tag: i32, side: i32, mo: i32) {
+    let i = ix(mo)
+    if (g.mobjs[i].flags & MF_MISSILE) != 0 || side == 1 { return }
+    let sec = next_tagged(g, tag, -1)
+    while sec >= 0 {
+        let th = g.thinkers[0].next
+        while th != 0 {
+            let t = g.thinkers[ix(th)]
+            th = t.next
+            if t.func != TH_MOBJ { continue }
+            let m = g.mobjs[ix(t.data)]
+            if m.kind != MT_TELEPORTMAN || g.subsectors[ix(m.subsector)].sector != sec { continue }
+            let old = g.mobjs[i]
+            if !teleport_move(mut g, mo, m.x, m.y) { return }
+            // The Final Doom executable leaves the height alone.
+            let z = if g.mission != 0 { old.z } else { g.mobjs[i].floorz }
+            g.mobjs[i].z = z
+            if old.player >= 0 { g.players[ix(old.player)].viewz = z + g.players[ix(old.player)].viewheight }
+            let fog = spawn_mobj(mut g, old.x, old.y, old.z, MT_TFOG)
+            sound_mobj(mut g, fog, SFX_TELEPT)
+            let fog2 = spawn_mobj(mut g, m.x + 20 * fcos(m.angle), m.y + 20 * fsin(m.angle), z, MT_TFOG)
+            sound_mobj(mut g, fog2, SFX_TELEPT)
+            if old.player >= 0 { g.mobjs[i].reactiontime = 18 }
+            g.mobjs[i].angle = m.angle
+            stop_mobj(mut g, mo)
+            return
+        }
+        sec = next_tagged(g, tag, sec)
+    }
+}
+
+// Switches and line triggers.
+
+priv fn start_button(mut g: Game, l: i32, place: i32, texture: i32) {
+    for b in g.buttons {
+        if b.timer != 0 && b.line == l { return }
+    }
+    let b = Button { line: l, place, texture, timer: 35 }
+    for i in 0..g.buttons.len() {
+        if g.buttons[i].timer == 0 { g.buttons[i] = b; return }
+    }
+    g.buttons.push(b)
+}
+
+priv fn set_side_texture(mut g: Game, side: i32, place: i32, texture: i32) {
+    match place {
+        0 => { g.sides[ix(side)].toptexture = texture }
+        1 => { g.sides[ix(side)].midtexture = texture }
+        _ => { g.sides[ix(side)].bottomtexture = texture }
+    }
+}
+
+priv fn change_switch(mut g: Game, l: i32, again: bool) {
+    if !again { g.lines[ix(l)].special = 0 }
+    let ld = g.lines[ix(l)]
+    let sd = g.sides[ix(ld.side0)]
+    for i in 0..g.switches.len() {
+        let t = g.switches[i]
+        let place: i32 = if t == sd.toptexture { 0 } else if t == sd.midtexture { 1 } else if t == sd.bottomtexture { 2 } else { -1 }
+        if place < 0 { continue }
+        // The original plays this where the first active button is, or at full volume without one.
+        if g.buttons.len() > 0 && g.buttons[0].timer != 0 { sound_sector(mut g, g.lines[ix(g.buttons[0].line)].front, SFX_SWTCHN) } else { sound_global(mut g, SFX_SWTCHN) }
+        let other = g.switches[i ^ 1]
+        set_side_texture(mut g, ld.side0, place, other)
+        if again { start_button(mut g, l, place, t) }
+        return
+    }
+}
+
+/// Press a switch or door. False when this thing can't use this line.
+pub fn use_special_line(mut g: Game, mo: i32, l: i32, side: i32) -> bool {
+    let ld = g.lines[ix(l)]
+    let sp = ld.special
+    if side != 0 && sp != 124 { return false }
+    if g.mobjs[ix(mo)].player < 0 && ((ld.flags & ML_SECRET) != 0 || !(sp == 1 || (sp >= 32 && sp <= 34))) { return false }
+    let tag = ld.tag
+    if sp == 11 || sp == 51 {
+        change_switch(mut g, l, false)
+        if sp == 11 { exit_level(mut g) } else { secret_exit_level(mut g) }
+        return true
+    }
+    if sp == 138 || sp == 139 {
+        ev_light_on(mut g, tag, if sp == 138 { 255 } else { 35 })
+        change_switch(mut g, l, true)
+        return true
+    }
+    let fired = match sp {
+        1 | 26 | 27 | 28 | 31 | 32 | 33 | 34 | 117 | 118 => {
+            ev_vertical_door(mut g, l, mo)
+            false
+        }
+        7 => ev_build_stairs(mut g, tag, false)
+        127 => ev_build_stairs(mut g, tag, true)
+        9 => ev_do_donut(mut g, tag)
+        14 | 67 => ev_do_plat(mut g, l, PLAT_RAISECHANGE, 32)
+        15 | 66 => ev_do_plat(mut g, l, PLAT_RAISECHANGE, 24)
+        20 | 68 => ev_do_plat(mut g, l, PLAT_NEARESTCHANGE, 0)
+        21 | 62 => ev_do_plat(mut g, l, PLAT_DOWNWAITUP, 0)
+        122 | 123 => ev_do_plat(mut g, l, PLAT_BLAZEDWUS, 0)
+        18 | 69 => ev_do_floor(mut g, tag, l, FL_RAISETONEAREST)
+        23 | 60 => ev_do_floor(mut g, tag, l, FL_LOWERTOLOWEST)
+        71 | 70 => ev_do_floor(mut g, tag, l, FL_TURBOLOWER)
+        55 | 65 => ev_do_floor(mut g, tag, l, FL_RAISECRUSH)
+        101 | 64 => ev_do_floor(mut g, tag, l, FL_RAISE)
+        102 | 45 => ev_do_floor(mut g, tag, l, FL_LOWER)
+        131 | 132 => ev_do_floor(mut g, tag, l, FL_RAISETURBO)
+        140 => ev_do_floor(mut g, tag, l, FL_RAISE512)
+        29 | 63 => ev_do_door(mut g, tag, DOOR_NORMAL)
+        50 | 42 => ev_do_door(mut g, tag, DOOR_CLOSE)
+        103 | 61 => ev_do_door(mut g, tag, DOOR_OPEN)
+        111 | 114 => ev_do_door(mut g, tag, DOOR_BLAZERAISE)
+        112 | 115 => ev_do_door(mut g, tag, DOOR_BLAZEOPEN)
+        113 | 116 => ev_do_door(mut g, tag, DOOR_BLAZECLOSE)
+        133 | 135 | 137 | 99 | 134 | 136 => ev_locked_door(mut g, l, mo)
+        41 | 43 => ev_do_ceiling(mut g, tag, CL_LOWERTOFLOOR)
+        49 => ev_do_ceiling(mut g, tag, CL_CRUSHRAISE)
+        _ => false
+    }
+    if fired {
+        let again = match sp {
+            42 | 43 | 45 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 99 | 114 | 115 | 116 | 123 | 132 | 134 | 136 => true
+            _ => false
+        }
+        change_switch(mut g, l, again)
+    }
+    true
+}
+
+pub fn cross_special_line(mut g: Game, l: i32, side: i32, mo: i32) {
+    let sp = g.lines[ix(l)].special
+    let tag = g.lines[ix(l)].tag
+    let monster = g.mobjs[ix(mo)].player < 0
+    if monster {
+        match g.mobjs[ix(mo)].kind {
+            MT_ROCKET | MT_PLASMA | MT_BFG | MT_TROOPSHOT | MT_HEADSHOT | MT_BRUISERSHOT => { return }
+            _ => {}
+        }
+        if !(sp == 39 || sp == 97 || sp == 125 || sp == 126 || sp == 4 || sp == 10 || sp == 88) { return }
+    }
+    match sp {
+        2 | 86 => { ev_do_door(mut g, tag, DOOR_OPEN) }
+        3 | 75 => { ev_do_door(mut g, tag, DOOR_CLOSE) }
+        4 | 90 => { ev_do_door(mut g, tag, DOOR_NORMAL) }
+        16 | 76 => { ev_do_door(mut g, tag, DOOR_CLOSE30) }
+        108 | 105 => { ev_do_door(mut g, tag, DOOR_BLAZERAISE) }
+        109 | 106 => { ev_do_door(mut g, tag, DOOR_BLAZEOPEN) }
+        110 | 107 => { ev_do_door(mut g, tag, DOOR_BLAZECLOSE) }
+        5 | 91 => { ev_do_floor(mut g, tag, l, FL_RAISE) }
+        19 | 83 => { ev_do_floor(mut g, tag, l, FL_LOWER) }
+        30 | 96 => { ev_do_floor(mut g, tag, l, FL_RAISETOTEXTURE) }
+        36 | 98 => { ev_do_floor(mut g, tag, l, FL_TURBOLOWER) }
+        37 | 84 => { ev_do_floor(mut g, tag, l, FL_LOWERANDCHANGE) }
+        38 | 82 => { ev_do_floor(mut g, tag, l, FL_LOWERTOLOWEST) }
+        56 | 94 => { ev_do_floor(mut g, tag, l, FL_RAISECRUSH) }
+        58 | 92 => { ev_do_floor(mut g, tag, l, FL_RAISE24) }
+        59 | 93 => { ev_do_floor(mut g, tag, l, FL_RAISE24CHANGE) }
+        119 | 128 => { ev_do_floor(mut g, tag, l, FL_RAISETONEAREST) }
+        130 | 129 => { ev_do_floor(mut g, tag, l, FL_RAISETURBO) }
+        6 | 77 => { ev_do_ceiling(mut g, tag, CL_FASTCRUSH) }
+        25 | 73 => { ev_do_ceiling(mut g, tag, CL_CRUSHRAISE) }
+        44 | 72 => { ev_do_ceiling(mut g, tag, CL_LOWERANDCRUSH) }
+        141 => { ev_do_ceiling(mut g, tag, CL_SILENTCRUSH) }
+        40 => {
+            ev_do_ceiling(mut g, tag, CL_RAISETOHIGHEST)
+            ev_do_floor(mut g, tag, l, FL_LOWERTOLOWEST)
+        }
+        57 | 74 => ev_ceiling_stop(mut g, tag)
+        8 => { ev_build_stairs(mut g, tag, false) }
+        100 => { ev_build_stairs(mut g, tag, true) }
+        10 | 88 => { ev_do_plat(mut g, l, PLAT_DOWNWAITUP, 0) }
+        22 | 95 => { ev_do_plat(mut g, l, PLAT_NEARESTCHANGE, 0) }
+        53 | 87 => { ev_do_plat(mut g, l, PLAT_PERPETUAL, 0) }
+        121 | 120 => { ev_do_plat(mut g, l, PLAT_BLAZEDWUS, 0) }
+        54 | 89 => ev_stop_plat(mut g, tag)
+        12 | 80 => ev_light_on(mut g, tag, 0)
+        13 | 81 => ev_light_on(mut g, tag, 255)
+        35 | 79 => ev_light_on(mut g, tag, 35)
+        17 => ev_start_strobing(mut g, tag)
+        104 => ev_lights_off(mut g, tag)
+        39 | 97 => ev_teleport(mut g, tag, side, mo)
+        125 | 126 => {
+            if !monster { return }
+            ev_teleport(mut g, tag, side, mo)
+        }
+        52 => exit_level(mut g)
+        124 => secret_exit_level(mut g)
+        _ => {}
+    }
+    match sp {
+        2 | 3 | 4 | 5 | 6 | 8 | 10 | 12 | 13 | 16 | 17 | 19 | 22 | 25 | 30 | 35 | 36 | 37 | 38 | 39 | 40 | 44 | 53 | 54 | 56 | 57 | 58 | 59 | 100 | 104 | 108 | 109 | 110 | 119 | 121 | 125 | 130 | 141 => { g.lines[ix(l)].special = 0 }
+        _ => {}
+    }
+}
+
+pub fn shoot_special_line(mut g: Game, mo: i32, l: i32) {
+    let sp = g.lines[ix(l)].special
+    let tag = g.lines[ix(l)].tag
+    if g.mobjs[ix(mo)].player < 0 && sp != 46 { return }
+    match sp {
+        24 => {
+            ev_do_floor(mut g, tag, l, FL_RAISE)
+            change_switch(mut g, l, false)
+        }
+        46 => {
+            ev_do_door(mut g, tag, DOOR_OPEN)
+            change_switch(mut g, l, true)
+        }
+        47 => {
+            ev_do_plat(mut g, l, PLAT_NEARESTCHANGE, 0)
+            change_switch(mut g, l, false)
+        }
+        _ => {}
+    }
+}
+
+pub fn player_in_special_sector(mut g: Game, p: i32) {
+    let i = ix(p)
+    let mo = g.players[i].mo
+    let s = ix(g.subsectors[ix(g.mobjs[ix(mo)].subsector)].sector)
+    if g.mobjs[ix(mo)].z != g.sectors[s].floorheight { return }
+    let suit = g.players[i].powers[ix(PW_IRONFEET)] != 0
+    let due = (g.leveltime & 31) == 0
+    match g.sectors[s].special {
+        5 => { if !suit && due { damage_mobj(mut g, mo, -1, -1, 10) } }
+        7 => { if !suit && due { damage_mobj(mut g, mo, -1, -1, 5) } }
+        16 | 4 => { if (!suit || p_random(mut g) < 5) && due { damage_mobj(mut g, mo, -1, -1, 20) } }
+        9 => {
+            g.players[i].secretcount += 1
+            g.sectors[s].special = 0
+        }
+        11 => {
+            g.players[i].cheats &= ~CF_GODMODE
+            if due { damage_mobj(mut g, mo, -1, -1, 20) }
+            if g.players[i].health <= 10 { exit_level(mut g) }
+        }
+        _ => {}
+    }
+}
+
+@overflow(wrap)
+pub fn update_specials(mut g: Game) {
+    for a in 0..g.anims.len() {
+        let an = g.anims[a]
+        for i in an.base..(an.base + an.count) {
+            let pic = an.base + (g.leveltime / 8 + i) % an.count
+            if an.istexture { g.wad.textrans[ix(i)] = pic } else { g.wad.flattrans[ix(i)] = pic }
+        }
+    }
+    for k in 0..g.scrollers.len() {
+        let ld = g.lines[ix(g.scrollers[k])]
+        if ld.special == 48 { g.sides[ix(ld.side0)].textureoffset += FRACUNIT }
+    }
+    for k in 0..g.buttons.len() {
+        let b = g.buttons[k]
+        if b.timer == 0 { continue }
+        g.buttons[k].timer = b.timer - 1
+        if b.timer == 1 {
+            let ld = g.lines[ix(b.line)]
+            set_side_texture(mut g, ld.side0, b.place, b.texture)
+            // A wrong pointer in the original puts this sound at the centre of the map.
+            sound_nowhere(mut g, SFX_SWTCHN)
+        }
+    }
+}
+
+pub fn spawn_specials(mut g: Game) {
+    for s in 0..g.sectors.len().to_i32() {
+        let i = ix(s)
+        let light = g.sectors[i].lightlevel
+        match g.sectors[i].special {
+            1 => {
+                let min = min_light(g, s, light)
+                let count = (p_random(mut g) & 64) + 1
+                add_light(mut g, TH_FLASH, Light { sector: s, count, maxlight: light, minlight: min, up: 64, down: 7 })
+            }
+            2 => spawn_strobe(mut g, s, 15, false)
+            3 => spawn_strobe(mut g, s, 35, false)
+            4 => {
+                spawn_strobe(mut g, s, 15, false)
+                g.sectors[i].special = 4
+            }
+            8 => {
+                let min = min_light(g, s, light)
+                add_light(mut g, TH_GLOW, Light { sector: s, maxlight: light, minlight: min, up: -1 })
+            }
+            9 => { g.totalsecret += 1 }
+            10 => {
+                g.sectors[i].special = 0
+                add_door(mut g, Door { sector: s, kind: DOOR_NORMAL, topcountdown: 30 * 35 })
+            }
+            12 => spawn_strobe(mut g, s, 35, true)
+            13 => spawn_strobe(mut g, s, 15, true)
+            14 => {
+                g.sectors[i].special = 0
+                let top = lowest_ceiling(g, s) - 4 * FRACUNIT
+                add_door(mut g, Door { sector: s, kind: DOOR_RAISEIN5, direction: 2, topheight: top, topcountdown: 5 * 60 * 35 })
+            }
+            17 => {
+                let min = min_light(g, s, light) + 16
+                add_light(mut g, TH_FLICKER, Light { sector: s, count: 4, maxlight: light, minlight: min })
+            }
+            _ => {}
+        }
+    }
+    for l in 0..g.lines.len().to_i32() {
+        if g.lines[ix(l)].special == 48 { g.scrollers.push(l) }
+    }
+}

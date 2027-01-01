@@ -1,0 +1,144 @@
+/// 2D drawing: patches, text, flats, and the screen melt (v_video, f_wipe).
+namespace doom
+
+/// Pool position of a patch lump, or -1 when it is missing or empty.
+priv fn patch_pos(g: Game, lump: i32) -> i32 {
+    if lump < 0 { return -1 }
+    let l = g.wad.lumps[ix(lump)]
+    if l.size < 12 { -1 } else { l.pos }
+}
+
+pub fn patch_width(g: Game, lump: i32) -> i32 {
+    let p = patch_pos(g, lump)
+    if p < 0 { 0 } else { rd16(g.wad.pool, p) }
+}
+
+pub fn patch_height(g: Game, lump: i32) -> i32 {
+    let p = patch_pos(g, lump)
+    if p < 0 { 0 } else { rd16(g.wad.pool, p + 2) }
+}
+
+/// Draw one patch column at screen column `x`, clipped to the screen.
+priv fn draw_patch_col(mut g: Game, x: i32, y: i32, col0: i32) {
+    if x < 0 || x >= SCREENWIDTH { return }
+    let col = col0
+    while g.wad.pool[ix(col)] != 255 {
+        let top = y + g.wad.pool[ix(col)].to_i32()
+        let len = g.wad.pool[ix(col + 1)].to_i32()
+        for k in 0..len {
+            let yy = top + k
+            if yy >= 0 && yy < SCREENHEIGHT { g.rend.screen[ix(yy * SCREENWIDTH + x)] = g.wad.pool[ix(col + 3 + k)] }
+        }
+        col += len + 4
+    }
+}
+
+pub fn draw_lump(mut g: Game, x: i32, y: i32, lump: i32, flip: bool) {
+    let p = patch_pos(g, lump)
+    if p < 0 { return }
+    let w = rd16(g.wad.pool, p)
+    let left = x - rd16(g.wad.pool, p + 4)
+    let top = y - rd16(g.wad.pool, p + 6)
+    for c in 0..w {
+        let src = if flip { w - 1 - c } else { c }
+        let col = p + rd32(g.wad.pool, p + 8 + src * 4)
+        draw_patch_col(mut g, left + c, top, col)
+    }
+}
+
+/// Draw a named patch. A WAD without it just doesn't show it.
+pub fn draw_patch(mut g: Game, x: i32, y: i32, name: str) {
+    let n = check_num(g.wad, name)
+    draw_lump(mut g, x, y, n, false)
+}
+
+/// Fill the top `rows` screen rows with a 64x64 flat.
+pub fn tile_flat(mut g: Game, name: str, rows: i32) {
+    let src = lump_pos(g.wad, name)
+    if src < 0 { return }
+    for y in 0..rows {
+        for x in 0..SCREENWIDTH { g.rend.screen[ix(y * SCREENWIDTH + x)] = g.wad.pool[ix(src + (y & 63) * 64 + (x & 63))] }
+    }
+}
+
+/// The font patch for a character, or -1 for blanks.
+priv fn glyph(g: Game, c0: u8) -> i32 {
+    let c = c0.to_i32()
+    if c >= 97 && c <= 122 { c -= 32 }
+    if c < 33 || c > 95 { -1 } else { g.hud.font[ix(c - 33)] }
+}
+
+pub fn text_width(g: Game, s: str) -> i32 {
+    let w: i32 = 0
+    for i in 0..s.len() {
+        let n = glyph(g, s.byte(i))
+        w += if n < 0 { 4 } else { patch_width(g, n) }
+    }
+    w
+}
+
+/// Draw at most `limit` characters of text.
+pub fn draw_text_part(mut g: Game, x: i32, y: i32, s: str, spacing: i32, limit: i32) {
+    let cx = x
+    let cy = y
+    for i in 0..s.len() {
+        if i.to_i32() >= limit { return }
+        let c = s.byte(i)
+        if c == 10 {
+            cx = x
+            cy += spacing
+            continue
+        }
+        let n = glyph(g, c)
+        if n < 0 { cx += 4; continue }
+        let w = patch_width(g, n)
+        if cx + w > SCREENWIDTH { return }
+        draw_lump(mut g, cx, cy, n, false)
+        cx += w
+    }
+}
+
+pub fn draw_text(mut g: Game, x: i32, y: i32, s: str) { draw_text_part(mut g, x, y, s, 12, 100000) }
+
+// The melt between screens.
+
+/// Begin melting from the saved old screen to the one now in `screen`.
+pub fn wipe_start(mut g: Game) {
+    g.rend.wipe_end = g.rend.screen.clone()
+    let y = 0 - m_random(mut g) % 16
+    g.rend.wipe_y[0] = y
+    for i in 1..320u64 {
+        y += m_random(mut g) % 3 - 1
+        if y > 0 { y = 0 } else if y == -16 { y = -15 }
+        g.rend.wipe_y[i] = y
+    }
+    g.rend.screen = g.rend.wipe_old.clone()
+    g.rend.wiping = true
+}
+
+/// Advance the melt. The columns are two pixels wide, as in the original.
+pub fn wipe_step(mut g: Game, tics: i32) {
+    let done = true
+    for _t in 0..tics {
+        for i in 0..160u64 {
+            let y = g.rend.wipe_y[i]
+            if y < 0 {
+                g.rend.wipe_y[i] = y + 1
+                done = false
+            } else if y < SCREENHEIGHT {
+                g.rend.wipe_y[i] = imin(y + (if y < 16 { y + 1 } else { 8 }), SCREENHEIGHT)
+                done = false
+            }
+        }
+    }
+    for i in 0..160i32 {
+        let y = imax(g.rend.wipe_y[ix(i)], 0)
+        for r in 0..SCREENHEIGHT {
+            for k in 0..2i32 {
+                let at = ix(r * SCREENWIDTH + i * 2 + k)
+                g.rend.screen[at] = if r < y { g.rend.wipe_end[at] } else { g.rend.wipe_old[at - ix(y * SCREENWIDTH)] }
+            }
+        }
+    }
+    if done { g.rend.wiping = false }
+}

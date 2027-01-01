@@ -1,0 +1,291 @@
+/// The intermission screens (wi_stuff). Single-player statistics only.
+namespace doom
+
+priv const WI_STATS: i32 = 0
+priv const WI_NEXTLOC: i32 = 1
+priv const WI_NONE: i32 = 2
+
+priv const PARS: [i32; 27] = [30, 75, 120, 90, 165, 180, 180, 30, 165, 90, 90, 90, 120, 90, 360, 240, 30, 170, 90, 45, 90, 150, 90, 90, 165, 30, 135]
+priv const CPARS: [i32; 32] = [30, 90, 120, 120, 90, 150, 120, 120, 270, 90, 210, 150, 150, 150, 210, 150, 420, 150, 210, 150, 240, 150, 180, 150, 150, 300, 330, 420, 300, 180, 120, 30]
+priv const LNODES: [i32; 54] = [185, 164, 148, 143, 69, 122, 209, 102, 116, 89, 166, 55, 71, 56, 135, 29, 71, 24, 254, 25, 97, 50, 188, 64, 128, 78, 214, 92, 133, 130, 208, 136, 148, 140, 235, 158, 156, 168, 48, 154, 174, 95, 265, 75, 130, 48, 279, 23, 198, 48, 140, 25, 281, 136]
+
+@derive(Copy)
+priv struct WiAnim { level: i32, period: i32, count: i32, x: i32, y: i32 }
+priv const ANIMS: [WiAnim; 25] = [
+    WiAnim { level: 0, period: 11, count: 3, x: 224, y: 104 }, WiAnim { level: 0, period: 11, count: 3, x: 184, y: 160 },
+    WiAnim { level: 0, period: 11, count: 3, x: 112, y: 136 }, WiAnim { level: 0, period: 11, count: 3, x: 72, y: 112 },
+    WiAnim { level: 0, period: 11, count: 3, x: 88, y: 96 }, WiAnim { level: 0, period: 11, count: 3, x: 64, y: 48 },
+    WiAnim { level: 0, period: 11, count: 3, x: 192, y: 40 }, WiAnim { level: 0, period: 11, count: 3, x: 136, y: 16 },
+    WiAnim { level: 0, period: 11, count: 3, x: 80, y: 16 }, WiAnim { level: 0, period: 11, count: 3, x: 64, y: 24 },
+    WiAnim { level: 1, period: 11, count: 1, x: 128, y: 136 }, WiAnim { level: 2, period: 11, count: 1, x: 128, y: 136 },
+    WiAnim { level: 3, period: 11, count: 1, x: 128, y: 136 }, WiAnim { level: 4, period: 11, count: 1, x: 128, y: 136 },
+    WiAnim { level: 5, period: 11, count: 1, x: 128, y: 136 }, WiAnim { level: 6, period: 11, count: 1, x: 128, y: 136 },
+    WiAnim { level: 7, period: 11, count: 1, x: 128, y: 136 }, WiAnim { level: 8, period: 11, count: 3, x: 192, y: 144 },
+    WiAnim { level: 8, period: 11, count: 1, x: 128, y: 136 }, WiAnim { level: 0, period: 11, count: 3, x: 104, y: 168 },
+    WiAnim { level: 0, period: 11, count: 3, x: 40, y: 136 }, WiAnim { level: 0, period: 11, count: 3, x: 160, y: 96 },
+    WiAnim { level: 0, period: 11, count: 3, x: 104, y: 80 }, WiAnim { level: 0, period: 11, count: 3, x: 120, y: 32 },
+    WiAnim { level: 0, period: 8, count: 3, x: 40, y: 0 },
+]
+/// First animation of each episode in `ANIMS`, and the end.
+priv const ANIMSTART: [i32; 4] = [0, 10, 19, 25]
+
+pub struct Intermission {
+    next: i32 = 0
+    last: i32 = 0
+    epsd: i32 = 0
+    didsecret: bool = false
+    state: i32 = 0
+    accelerate: bool = false
+    cnt: i32 = 0
+    bcnt: i32 = 0
+    spstate: i32 = 0
+    pause: i32 = 0
+    pointer: bool = false
+    /// Final kill, item and secret percentages, then time and par in seconds.
+    goal: [i32; 5]
+    count: [i32; 5]
+    ctr: [i32; 10]
+    nexttic: [i32; 10]
+}
+
+pub fn wi_new() -> Intermission { Intermission { goal: [0; 5], count: [0; 5], ctr: [-1; 10], nexttic: [0; 10] } }
+
+priv fn animated(g: Game) -> bool { g.gamemode != MODE_COMMERCIAL && g.wi.epsd < 3 }
+
+priv fn init_anims(mut g: Game) {
+    if !animated(g) { return }
+    let first = ANIMSTART[ix(g.wi.epsd)]
+    for i in first..ANIMSTART[ix(g.wi.epsd + 1)] {
+        let k = ix(i - first)
+        g.wi.ctr[k] = -1
+        g.wi.nexttic[k] = g.wi.bcnt + 1 + (if ANIMS[ix(i)].level == 0 { m_random(mut g) % ANIMS[ix(i)].period } else { 0 })
+    }
+}
+
+priv fn update_anims(mut g: Game) {
+    if !animated(g) { return }
+    let first = ANIMSTART[ix(g.wi.epsd)]
+    for i in first..ANIMSTART[ix(g.wi.epsd + 1)] {
+        let k = ix(i - first)
+        let a = ANIMS[ix(i)]
+        if g.wi.bcnt != g.wi.nexttic[k] { continue }
+        if a.level == 0 {
+            g.wi.ctr[k] = (g.wi.ctr[k] + 1) % a.count
+            g.wi.nexttic[k] = g.wi.bcnt + a.period
+        } else if !(g.wi.state == WI_STATS && k == 7) && g.wi.next == a.level {
+            g.wi.ctr[k] = imin(g.wi.ctr[k] + 1, a.count - 1)
+            g.wi.nexttic[k] = g.wi.bcnt + a.period
+        }
+    }
+}
+
+/// Show the statistics for the level just finished. `next` counts from 0.
+pub fn wi_start(mut g: Game, next: i32) {
+    let p = g.players[ix(g.consoleplayer)]
+    let commercial = g.gamemode == MODE_COMMERCIAL
+    let par = if commercial { CPARS[ix(imin(g.gamemap - 1, 31))] } else if g.gameepisode <= 3 { PARS[ix((g.gameepisode - 1) * 9 + g.gamemap - 1)] } else { 0 }
+    let w = wi_new()
+    w.next = next
+    w.last = g.gamemap - 1
+    w.epsd = g.gameepisode - 1
+    w.didsecret = p.didsecret
+    w.spstate = 1
+    w.pause = 35
+    w.goal = [p.killcount * 100 / imax(g.totalkills, 1), p.itemcount * 100 / imax(g.totalitems, 1), p.secretcount * 100 / imax(g.totalsecret, 1), g.leveltime / 35, par]
+    w.count = [-1; 5]
+    g.wi = w
+    init_anims(mut g)
+}
+
+priv fn next_location(mut g: Game) {
+    g.wi.accelerate = false
+    if g.gamemode == MODE_COMMERCIAL || g.wi.state == WI_NEXTLOC {
+        g.wi.state = WI_NONE
+        g.wi.cnt = 10
+        return
+    }
+    g.wi.state = WI_NEXTLOC
+    g.wi.cnt = 140
+    init_anims(mut g)
+}
+
+priv fn update_stats(mut g: Game) {
+    update_anims(mut g)
+    if g.wi.accelerate && g.wi.spstate != 10 {
+        g.wi.accelerate = false
+        g.wi.count = g.wi.goal
+        sound_global(mut g, SFX_BAREXP)
+        g.wi.spstate = 10
+    }
+    let s = g.wi.spstate
+    if s == 2 || s == 4 || s == 6 {
+        let k = ix(s / 2 - 1)
+        g.wi.count[k] += 2
+        if (g.wi.bcnt & 3) == 0 { sound_global(mut g, SFX_PISTOL) }
+        if g.wi.count[k] >= g.wi.goal[k] {
+            g.wi.count[k] = g.wi.goal[k]
+            sound_global(mut g, SFX_BAREXP)
+            g.wi.spstate += 1
+        }
+    } else if s == 8 {
+        if (g.wi.bcnt & 3) == 0 { sound_global(mut g, SFX_PISTOL) }
+        g.wi.count[3] = imin(g.wi.count[3] + 3, g.wi.goal[3])
+        g.wi.count[4] = imin(g.wi.count[4] + 3, g.wi.goal[4])
+        if g.wi.count[4] == g.wi.goal[4] && g.wi.count[3] == g.wi.goal[3] {
+            sound_global(mut g, SFX_BAREXP)
+            g.wi.spstate += 1
+        }
+    } else if s == 10 {
+        if g.wi.accelerate {
+            sound_global(mut g, SFX_SGCOCK)
+            next_location(mut g)
+        }
+    } else {
+        g.wi.pause -= 1
+        if g.wi.pause == 0 {
+            g.wi.spstate += 1
+            g.wi.pause = 35
+        }
+    }
+}
+
+pub fn wi_ticker(mut g: Game) {
+    g.wi.bcnt += 1
+    if g.wi.bcnt == 1 { change_music(mut g, if g.gamemode == MODE_COMMERCIAL { MUS_DM2INT } else { MUS_INTER }, true) }
+    let i = ix(g.consoleplayer)
+    let fire = (g.players[i].cmd.buttons & BT_ATTACK) != 0
+    let use_ = (g.players[i].cmd.buttons & BT_USE) != 0
+    if (fire && !g.players[i].attackdown) || (use_ && !g.players[i].usedown) { g.wi.accelerate = true }
+    g.players[i].attackdown = fire
+    g.players[i].usedown = use_
+    match g.wi.state {
+        WI_STATS => update_stats(mut g)
+        WI_NEXTLOC => {
+            update_anims(mut g)
+            g.wi.cnt -= 1
+            if g.wi.cnt == 0 || g.wi.accelerate { next_location(mut g) } else { g.wi.pointer = (g.wi.cnt & 31) < 20 }
+        }
+        _ => {
+            update_anims(mut g)
+            g.wi.cnt -= 1
+            if g.wi.cnt == 0 { world_done(mut g) }
+        }
+    }
+}
+
+priv fn level_patch(g: Game, n: i32) -> i32 {
+    check_num(g.wad, if g.gamemode != MODE_COMMERCIAL { "WILV${g.wi.epsd}$n" } else if n < 10 { "CWILV0$n" } else { "CWILV$n" })
+}
+
+priv fn draw_centered(mut g: Game, y: i32, lump: i32) {
+    let w = patch_width(g, lump)
+    draw_lump(mut g, (320 - w) / 2, y, lump, false)
+}
+
+priv fn draw_entering(mut g: Game) {
+    let l = level_patch(g, g.wi.next)
+    let title = check_num(g.wad, "WIENTER")
+    draw_centered(mut g, 2, title)
+    draw_centered(mut g, 2 + 5 * patch_height(g, l) / 4, l)
+}
+
+/// Draw a map marker, using the first of two patches that fits on the screen.
+priv fn draw_on_node(mut g: Game, n: i32, a: str, b: str) {
+    let k = ix((g.wi.epsd * 9 + n) * 2)
+    let x = LNODES[k]
+    let y = LNODES[k + 1]
+    for name in [a.clone(), b.clone()] {
+        let lump = check_num(g.wad, name)
+        if lump < 0 { continue }
+        let p = g.wad.lumps[ix(lump)].pos
+        let left = x - rd16(g.wad.pool, p + 4)
+        let top = y - rd16(g.wad.pool, p + 6)
+        if left >= 0 && top >= 0 && left + rd16(g.wad.pool, p) < 320 && top + rd16(g.wad.pool, p + 2) < 200 { draw_lump(mut g, x, y, lump, false); return }
+    }
+}
+
+/// Draw a right-aligned number and return its left edge. `digits` of -1 means as many as needed.
+priv fn wi_num(mut g: Game, x0: i32, y: i32, n0: i32, digits: i32) -> i32 {
+    let w = patch_width(g, check_num(g.wad, "WINUM0"))
+    let x = x0
+    let n = iabs(n0)
+    let left = digits
+    loop {
+        x -= w
+        draw_patch(mut g, x, y, "WINUM${n % 10}")
+        n /= 10
+        left -= 1
+        if left == 0 || (digits < 0 && n == 0) { break }
+    }
+    if n0 < 0 {
+        x -= 8
+        draw_patch(mut g, x, y, "WIMINUS")
+    }
+    x
+}
+
+priv fn wi_percent(mut g: Game, y: i32, v: i32) {
+    if v < 0 { return }
+    draw_patch(mut g, 270, y, "WIPCNT")
+    let _ = wi_num(mut g, 270, y, v, -1)
+}
+
+priv fn wi_time(mut g: Game, x0: i32, y: i32, t: i32) {
+    if t < 0 { return }
+    if t > 61 * 59 {
+        let l = check_num(g.wad, "WISUCKS")
+        draw_lump(mut g, x0 - patch_width(g, l), y, l, false)
+        return
+    }
+    let colon = check_num(g.wad, "WICOLON")
+    let x = x0
+    let div: i32 = 1
+    loop {
+        x = wi_num(mut g, x, y, (t / div) % 60, 2) - patch_width(g, colon)
+        div *= 60
+        if div == 60 || t / div != 0 { draw_lump(mut g, x, y, colon, false) }
+        if t / div == 0 { return }
+    }
+}
+
+priv fn draw_stats(mut g: Game) {
+    let l = level_patch(g, g.wi.last)
+    draw_centered(mut g, 2, l)
+    let fin = check_num(g.wad, "WIF")
+    draw_centered(mut g, 2 + 5 * patch_height(g, l) / 4, fin)
+    let lh = 3 * patch_height(g, check_num(g.wad, "WINUM0")) / 2
+    draw_patch(mut g, 50, 50, "WIOSTK")
+    wi_percent(mut g, 50, g.wi.count[0])
+    draw_patch(mut g, 50, 50 + lh, "WIOSTI")
+    wi_percent(mut g, 50 + lh, g.wi.count[1])
+    draw_patch(mut g, 50, 50 + 2 * lh, "WISCRT2")
+    wi_percent(mut g, 50 + 2 * lh, g.wi.count[2])
+    draw_patch(mut g, 16, 168, "WITIME")
+    wi_time(mut g, 144, 168, g.wi.count[3])
+    if g.wi.epsd < 3 {
+        draw_patch(mut g, 176, 168, "WIPAR")
+        wi_time(mut g, 304, 168, g.wi.count[4])
+    }
+}
+
+pub fn wi_drawer(mut g: Game) {
+    draw_patch(mut g, 0, 0, if g.gamemode == MODE_COMMERCIAL || g.wi.epsd > 2 { "INTERPIC" } else { "WIMAP${g.wi.epsd}" })
+    if animated(g) {
+        let first = ANIMSTART[ix(g.wi.epsd)]
+        for i in first..ANIMSTART[ix(g.wi.epsd + 1)] {
+            let j = i - first
+            let c = g.wi.ctr[ix(j)]
+            if c < 0 { continue }
+            // Episode 2's last picture reuses its fifth.
+            let k = if g.wi.epsd == 1 && j == 8 { 4 } else { j }
+            draw_patch(mut g, ANIMS[ix(i)].x, ANIMS[ix(i)].y, "WIA${g.wi.epsd}0${k}0$c")
+        }
+    }
+    if g.wi.state == WI_STATS { draw_stats(mut g); return }
+    if animated(g) {
+        for i in 0..((if g.wi.last == 8 { g.wi.next - 1 } else { g.wi.last }) + 1) { draw_on_node(mut g, i, "WISPLAT", "WISPLAT") }
+        if g.wi.didsecret { draw_on_node(mut g, 8, "WISPLAT", "WISPLAT") }
+        if g.wi.pointer || g.wi.state == WI_NONE { draw_on_node(mut g, g.wi.next, "WIURH0", "WIURH1") }
+    }
+    if g.gamemode != MODE_COMMERCIAL || g.wi.next != 30 { draw_entering(mut g) }
+}

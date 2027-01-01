@@ -1,0 +1,191 @@
+/// Story text, the ending pictures and the Doom II cast (f_finale).
+namespace doom
+
+pub struct Finale {
+    stage: i32 = 0
+    count: i32 = 0
+    text: str = ""
+    flat: str = "F_SKY1"
+    castnum: u64 = 0
+    casttics: i32 = 0
+    caststate: i32 = 0
+    castdeath: bool = false
+    castframes: i32 = 0
+    castmelee: bool = false
+    castattacking: bool = false
+    laststage: i32 = 0
+}
+
+priv const CASTNAMES: [str; 17] = [TXT_CC_ZOMBIE, TXT_CC_SHOTGUN, TXT_CC_HEAVY, TXT_CC_IMP, TXT_CC_DEMON, TXT_CC_LOST, TXT_CC_CACO, TXT_CC_HELL, TXT_CC_BARON, TXT_CC_ARACH, TXT_CC_PAIN, TXT_CC_REVEN, TXT_CC_MANCU, TXT_CC_ARCH, TXT_CC_SPIDER, TXT_CC_CYBER, TXT_CC_HERO]
+priv const CASTKINDS: [i32; 17] = [MT_POSSESSED, MT_SHOTGUY, MT_CHAINGUY, MT_TROOP, MT_SERGEANT, MT_SKULL, MT_HEAD, MT_KNIGHT, MT_BRUISER, MT_BABY, MT_PAIN, MT_UNDEAD, MT_FATSO, MT_VILE, MT_SPIDER, MT_CYBORG, MT_PLAYER]
+
+priv fn story(g: Game) -> (str, str) {
+    if g.gamemode != MODE_COMMERCIAL {
+        return match g.gameepisode {
+            1 => ("FLOOR4_8", TXT_E1TEXT)
+            2 => ("SFLR6_1", TXT_E2TEXT)
+            3 => ("MFLR8_4", TXT_E3TEXT)
+            _ => ("MFLR8_3", TXT_E4TEXT)
+        }
+    }
+    let m = g.mission
+    match g.gamemap {
+        6 => ("SLIME16", if m == 1 { TXT_T1TEXT } else if m == 2 { TXT_P1TEXT } else { TXT_C1TEXT })
+        11 => ("RROCK14", if m == 1 { TXT_T2TEXT } else if m == 2 { TXT_P2TEXT } else { TXT_C2TEXT })
+        20 => ("RROCK07", if m == 1 { TXT_T3TEXT } else if m == 2 { TXT_P3TEXT } else { TXT_C3TEXT })
+        15 => ("RROCK13", if m == 1 { TXT_T5TEXT } else if m == 2 { TXT_P5TEXT } else { TXT_C5TEXT })
+        31 => ("RROCK19", if m == 1 { TXT_T6TEXT } else if m == 2 { TXT_P6TEXT } else { TXT_C6TEXT })
+        _ => ("RROCK17", if m == 1 { TXT_T4TEXT } else if m == 2 { TXT_P4TEXT } else { TXT_C4TEXT })
+    }
+}
+
+pub fn start_finale(mut g: Game) {
+    g.gameaction = GA_NOTHING
+    g.gamestate = GS_FINALE
+    g.viewactive = false
+    g.automapactive = false
+    change_music(mut g, if g.gamemode == MODE_COMMERCIAL { MUS_READ_M } else { MUS_VICTOR }, true)
+    let (flat, text) = story(g)
+    g.fin = Finale { flat, text }
+}
+
+priv fn set_cast(mut g: Game, state: i32) {
+    g.fin.caststate = state
+    let t = g.states[ix(state)].tics
+    g.fin.casttics = if t == -1 { 15 } else { t }
+}
+
+priv fn cast_info(g: Game) -> MobjInfo { g.info[ix(CASTKINDS[g.fin.castnum])] }
+
+priv fn start_cast(mut g: Game) {
+    g.wipegamestate = -1
+    g.fin.stage = 2
+    g.fin.castnum = 0
+    set_cast(mut g, cast_info(g).seestate)
+    change_music(mut g, MUS_EVIL, true)
+}
+
+priv fn cast_sound(st: i32) -> i32 {
+    match st {
+        S_PLAY_ATK1 => SFX_DSHTGN
+        S_POSS_ATK2 => SFX_PISTOL
+        S_SPOS_ATK2 | S_CPOS_ATK2 | S_CPOS_ATK3 | S_CPOS_ATK4 | S_SPID_ATK2 | S_SPID_ATK3 => SFX_SHOTGN
+        S_VILE_ATK2 => SFX_VILATK
+        S_SKEL_FIST2 => SFX_SKESWG
+        S_SKEL_FIST4 => SFX_SKEPCH
+        S_SKEL_MISS2 => SFX_SKEATK
+        S_FATT_ATK8 | S_FATT_ATK5 | S_FATT_ATK2 | S_BOSS_ATK2 | S_BOS2_ATK2 | S_HEAD_ATK2 => SFX_FIRSHT
+        S_TROO_ATK3 => SFX_CLAW
+        S_SARG_ATK2 => SFX_SGTATK
+        S_SKULL_ATK2 | S_PAIN_ATK3 => SFX_SKLATK
+        S_BSPI_ATK2 => SFX_PLASMA
+        S_CYBER_ATK2 | S_CYBER_ATK4 | S_CYBER_ATK6 => SFX_RLAUNC
+        _ => 0
+    }
+}
+
+priv fn cast_ticker(mut g: Game) {
+    g.fin.casttics -= 1
+    if g.fin.casttics > 0 { return }
+    let cur = g.states[ix(g.fin.caststate)]
+    let next = g.fin.caststate
+    let stop = false
+    if cur.tics == -1 || cur.next == 0 {
+        g.fin.castnum = (g.fin.castnum + 1) % 17
+        g.fin.castdeath = false
+        g.fin.castframes = 0
+        let inf = cast_info(g)
+        if inf.seesound != 0 { sound_global(mut g, inf.seesound) }
+        next = inf.seestate
+    } else if g.fin.caststate == S_PLAY_ATK1 {
+        stop = true
+    } else {
+        next = cur.next
+        g.fin.castframes += 1
+        let s = cast_sound(next)
+        if s != 0 { sound_global(mut g, s) }
+    }
+    let inf = cast_info(g)
+    if !stop && g.fin.castframes == 12 {
+        g.fin.castattacking = true
+        next = if g.fin.castmelee { inf.meleestate } else { inf.missilestate }
+        g.fin.castmelee = !g.fin.castmelee
+        if next == 0 { next = if g.fin.castmelee { inf.meleestate } else { inf.missilestate } }
+    }
+    if stop || (g.fin.castattacking && (g.fin.castframes == 24 || next == inf.seestate)) {
+        g.fin.castattacking = false
+        g.fin.castframes = 0
+        next = inf.seestate
+    }
+    set_cast(mut g, next)
+}
+
+/// Any key kills the monster on show.
+pub fn finale_key(mut g: Game) -> bool {
+    if g.fin.stage != 2 { return false }
+    if g.fin.castdeath { return true }
+    let inf = cast_info(g)
+    g.fin.castdeath = true
+    g.fin.castframes = 0
+    g.fin.castattacking = false
+    set_cast(mut g, inf.deathstate)
+    if inf.deathsound != 0 { sound_global(mut g, inf.deathsound) }
+    true
+}
+
+pub fn finale_ticker(mut g: Game) {
+    let commercial = g.gamemode == MODE_COMMERCIAL
+    if commercial && g.fin.count > 50 && g.fin.stage != 2 && g.players[ix(g.consoleplayer)].cmd.buttons != 0 {
+        if g.gamemap == 30 { start_cast(mut g) } else { g.gameaction = GA_WORLDDONE }
+    }
+    g.fin.count += 1
+    if g.fin.stage == 2 { cast_ticker(mut g); return }
+    if commercial { return }
+    if g.fin.stage == 0 && g.fin.count > g.fin.text.len().to_i32() * 3 + 250 {
+        g.fin.count = 0
+        g.fin.stage = 1
+        g.wipegamestate = -1
+        if g.gameepisode == 3 { change_music(mut g, MUS_BUNNY, false) }
+    }
+}
+
+priv fn draw_bunny(mut g: Game) {
+    let scrolled = imax(imin(320 - (g.fin.count - 230) / 2, 320), 0)
+    draw_patch(mut g, 0 - scrolled, 0, "PFUB2")
+    draw_patch(mut g, 320 - scrolled, 0, "PFUB1")
+    if g.fin.count < 1130 { return }
+    let stage = imax(imin((g.fin.count - 1180) / 5, 6), 0)
+    if g.fin.count < 1180 { g.fin.laststage = 0 }
+    if stage > g.fin.laststage {
+        sound_global(mut g, SFX_PISTOL)
+        g.fin.laststage = stage
+    }
+    draw_patch(mut g, 108, 68, "END$stage")
+}
+
+pub fn finale_drawer(mut g: Game) {
+    if g.fin.stage == 2 {
+        draw_patch(mut g, 0, 0, "BOSSBACK")
+        let name = CASTNAMES[g.fin.castnum]
+        draw_text(mut g, 160 - text_width(g, name) / 2, 180, name)
+        let st = g.states[ix(g.fin.caststate)]
+        let def = g.wad.sprites[ix(st.sprite)]
+        if (st.frame & FF_FRAMEMASK) >= def.count { return }
+        let fr = g.wad.frames[ix(def.first + (st.frame & FF_FRAMEMASK))]
+        draw_lump(mut g, 160, 170, g.wad.firstsprite + fr.lump[0], fr.flip[0] != 0)
+        return
+    }
+    if g.fin.stage == 0 {
+        let flat = g.fin.flat.clone()
+        tile_flat(mut g, flat, 200)
+        let text = g.fin.text.clone()
+        draw_text_part(mut g, 10, 10, text, 11, imax((g.fin.count - 10) / 3, 0))
+        return
+    }
+    match g.gameepisode {
+        1 => draw_patch(mut g, 0, 0, if g.gamemode == MODE_RETAIL { "CREDIT" } else { "HELP2" })
+        2 => draw_patch(mut g, 0, 0, "VICTORY2")
+        3 => draw_bunny(mut g)
+        _ => draw_patch(mut g, 0, 0, "ENDPIC")
+    }
+}

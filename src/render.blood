@@ -1,0 +1,1021 @@
+/// The 3D view (r_main, r_bsp, r_segs, r_plane, r_things, r_draw).
+namespace doom
+
+priv const MAXLIGHTSCALE: i32 = 48
+priv const MAXLIGHTZ: i32 = 128
+priv const SIL_BOTTOM: i32 = 1
+priv const SIL_TOP: i32 = 2
+priv const NOCLIP: i32 = -1000000
+/// Fixed areas at the start of `openings`: a full-height floor clip, an empty ceiling clip, and
+/// the working clips of the sprite being drawn.
+priv const CLIP_FULL: i32 = 0
+priv const CLIP_NONE: i32 = 320
+priv const CLIP_BOT: i32 = 640
+priv const CLIP_TOP: i32 = 960
+priv const CLIP_FREE: i32 = 1280
+/// Bytes per visplane: a padded `top` row, then a padded `bottom` row.
+priv const PLANESTRIDE: i32 = 644
+priv const PLANEBOTTOM: i32 = 322
+priv const FUZZCOLORMAP: i32 = -1
+
+@derive(Copy)
+priv struct ClipRange { first: i32, last: i32 }
+
+@derive(Copy)
+priv struct Visplane { height: i32, picnum: i32, light: i32, minx: i32, maxx: i32 }
+
+@derive(Copy)
+priv struct DrawSeg { seg: i32, x1: i32, x2: i32, scale1: i32, scale2: i32 = 0, scalestep: i32 = 0, silhouette: i32 = 0, bsil: i32 = 0, tsil: i32 = 0, topclip: i32 = -1000000, botclip: i32 = -1000000, masked: i32 = -1000000 }
+
+@derive(Copy)
+priv struct VisSprite { x1: i32, x2: i32, gx: i32 = 0, gy: i32 = 0, gz: i32 = 0, gzt: i32 = 0, startfrac: i32, scale: i32, xiscale: i32, texmid: i32, lump: i32, cmap: i32, flags: i32 }
+
+pub struct Render {
+    screen: Vec<u8> = []
+    setblocks: i32 = 10
+    lowdetail: bool = false
+    setsizeneeded: bool = true
+    detailshift: i32 = 0
+    viewwidth: i32 = 0
+    scaledwidth: i32 = 0
+    viewheight: i32 = 0
+    windowx: i32 = 0
+    windowy: i32 = 0
+    centerx: i32 = 0
+    centery: i32 = 0
+    centerxfrac: i32 = 0
+    centeryfrac: i32 = 0
+    projection: i32 = 0
+    pspritescale: i32 = 0
+    pspriteiscale: i32 = 0
+    clipangle: u32 = 0
+    viewangletox: Vec<i32> = []
+    xtoviewangle: [u32; 321] = [0; 321]
+    yslope: [i32; 200] = [0; 200]
+    distscale: [i32; 320] = [0; 320]
+    /// Colormap offsets, 16 light levels by 48 scales and by 128 distances.
+    scalelight: Vec<i32> = []
+    zlight: Vec<i32> = []
+    viewx: i32 = 0
+    viewy: i32 = 0
+    viewz: i32 = 0
+    viewangle: u32 = 0
+    viewcos: i32 = 0
+    viewsin: i32 = 0
+    extralight: i32 = 0
+    /// Colormap offset forced by a powerup, or 0.
+    fixedmap: i32 = 0
+    solid: Vec<ClipRange> = []
+    drawsegs: Vec<DrawSeg> = []
+    planes: Vec<Visplane> = []
+    planerows: Vec<u8> = []
+    openings: Vec<i32> = []
+    sprites: Vec<VisSprite> = []
+    floorclip: [i32; 320] = [0; 320]
+    ceilingclip: [i32; 320] = [0; 320]
+    spanstart: [i32; 256] = [0; 256]
+    floorplane: i32 = -1
+    ceilingplane: i32 = -1
+    curseg: i32 = 0
+    front: i32 = 0
+    rw_angle1: u32 = 0
+    fuzzpos: u64 = 0
+    palette: i32 = 0
+    gamma: i32 = 0
+    wiping: bool = false
+    wipe_old: Vec<u8> = []
+    wipe_end: Vec<u8> = []
+    wipe_y: [i32; 320] = [0; 320]
+}
+
+/// Which rows the fuzz effect samples: 1 below, 0 above.
+priv const FUZZ: [i32; 50] = [1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1]
+/// Box corners that bound a node seen from each of the nine positions around it.
+priv const CHECKCOORD: [i32; 44] = [3, 0, 2, 1, 3, 0, 2, 0, 3, 1, 2, 0, 0, 0, 0, 0, 2, 0, 2, 1, 0, 0, 0, 0, 3, 1, 3, 0, 0, 0, 0, 0, 2, 0, 3, 1, 2, 1, 3, 1, 2, 1, 3, 0]
+
+pub fn render_new() -> Render {
+    Render {
+        screen: Vec.filled(64000, 0),
+        wipe_old: Vec.filled(64000, 0),
+        wipe_end: Vec.filled(64000, 0),
+        openings: Vec.filled(ix(CLIP_FREE), 0),
+        viewangletox: Vec.filled(4096, 0),
+    }
+}
+
+/// Build the distance light table.
+pub fn render_init(mut g: Game) {
+    for i in 0..16i32 {
+        let start = (15 - i) * 2 * 32 / 16
+        for j in 0..MAXLIGHTZ {
+            let scale = fixed_div(160 * FRACUNIT, (j + 1) << 20) >> 12
+            g.rend.zlight.push(imin(imax(start - scale / 2, 0), 31) * 256)
+        }
+    }
+}
+
+/// Apply a new view size or detail level.
+@overflow(wrap)
+pub fn execute_set_view_size(mut g: Game) {
+    g.rend.setsizeneeded = false
+    let full = g.rend.setblocks == 11
+    let scaled = if full { SCREENWIDTH } else { g.rend.setblocks * 32 }
+    let h = if full { SCREENHEIGHT } else { (g.rend.setblocks * 168 / 10) & ~7 }
+    let shift = b2i(g.rend.lowdetail)
+    let w = scaled >> shift
+    g.rend.scaledwidth = scaled
+    g.rend.viewheight = h
+    g.rend.detailshift = shift
+    g.rend.viewwidth = w
+    g.rend.centerx = w / 2
+    g.rend.centery = h / 2
+    g.rend.centerxfrac = (w / 2) << 16
+    g.rend.centeryfrac = (h / 2) << 16
+    g.rend.projection = g.rend.centerxfrac
+    g.rend.windowx = (SCREENWIDTH - scaled) >> 1
+    g.rend.windowy = if scaled == SCREENWIDTH { 0 } else { (168 - h) >> 1 }
+    let focal = fixed_div(g.rend.centerxfrac, FINETANGENT[3072])
+    for i in 0..4096u64 {
+        let tan = FINETANGENT[i]
+        g.rend.viewangletox[i] = if tan > FRACUNIT * 2 { -1 } else if tan < FRACUNIT * -2 { w + 1 } else { imin(imax((g.rend.centerxfrac - fixed_mul(tan, focal) + FRACUNIT - 1) >> 16, -1), w + 1) }
+    }
+    for x in 0..(w + 1) {
+        let i: u64 = 0
+        while g.rend.viewangletox[i] > x { i += 1 }
+        g.rend.xtoviewangle[ix(x)] = (i.to_u32() << ANGSHIFT) - ANG90
+    }
+    for i in 0..4096u64 { g.rend.viewangletox[i] = imin(imax(g.rend.viewangletox[i], 0), w) }
+    g.rend.clipangle = g.rend.xtoviewangle[0]
+    g.rend.pspritescale = FRACUNIT * w / SCREENWIDTH
+    g.rend.pspriteiscale = FRACUNIT * SCREENWIDTH / w
+    for i in 0..320u64 {
+        g.rend.openings[i] = h
+        g.rend.openings[i + 320] = -1
+    }
+    for i in 0..h {
+        let dy = iabs(((i - h / 2) << 16) + FRACUNIT / 2)
+        g.rend.yslope[ix(i)] = fixed_div((w << shift) / 2 * FRACUNIT, dy)
+    }
+    for i in 0..w { g.rend.distscale[ix(i)] = fixed_div(FRACUNIT, iabs(fcos(g.rend.xtoviewangle[ix(i)]))) }
+    g.rend.scalelight.clear()
+    for i in 0..16i32 {
+        let start = (15 - i) * 2 * 32 / 16
+        for j in 0..MAXLIGHTSCALE { g.rend.scalelight.push(imin(imax(start - j * SCREENWIDTH / (w << shift) / 2, 0), 31) * 256) }
+    }
+}
+
+// Column and span drawing.
+
+/// Draw a wall or sprite column. `src` is a pool offset and `cmap` a colormap offset.
+@overflow(wrap)
+priv fn draw_column(mut g: Game, x: i32, yl: i32, yh: i32, iscale: i32, texmid: i32, src: i32, cmap: i32) {
+    if yl > yh { return }
+    let frac = texmid + (yl - g.rend.centery) * iscale
+    let at = ix((yl + g.rend.windowy) * SCREENWIDTH + g.rend.windowx + (x << g.rend.detailshift))
+    let low = g.rend.detailshift != 0
+    for _y in yl..(yh + 1) {
+        let texel = g.wad.pool[ix(src + ((frac >> 16) & 127))]
+        let c = g.wad.colormap[ix(cmap + texel.to_i32())]
+        g.rend.screen[at] = c
+        if low { g.rend.screen[at + 1] = c }
+        at += 320
+        frac += iscale
+    }
+}
+
+@overflow(wrap)
+priv fn draw_fuzz_column(mut g: Game, x: i32, yl0: i32, yh0: i32) {
+    let yl = imax(yl0, 1)
+    let yh = imin(yh0, g.rend.viewheight - 2)
+    if yl > yh { return }
+    let at = ix((yl + g.rend.windowy) * SCREENWIDTH + g.rend.windowx + (x << g.rend.detailshift))
+    let low = g.rend.detailshift != 0
+    for _y in yl..(yh + 1) {
+        let below = FUZZ[g.rend.fuzzpos] != 0
+        let from = if below { at + 320 } else { at - 320 }
+        g.rend.screen[at] = g.wad.colormap[6 * 256 + g.rend.screen[from].to_u64()]
+        if low { g.rend.screen[at + 1] = g.wad.colormap[6 * 256 + g.rend.screen[from + 1].to_u64()] }
+        g.rend.fuzzpos = if g.rend.fuzzpos == 49 { 0 } else { g.rend.fuzzpos + 1 }
+        at += 320
+    }
+}
+
+@overflow(wrap)
+priv fn draw_translated_column(mut g: Game, x: i32, yl: i32, yh: i32, iscale: i32, texmid: i32, src: i32, cmap: i32, table: i32) {
+    let frac = texmid + (yl - g.rend.centery) * iscale
+    let at = ix((yl + g.rend.windowy) * SCREENWIDTH + g.rend.windowx + (x << g.rend.detailshift))
+    let low = g.rend.detailshift != 0
+    for _y in yl..(yh + 1) {
+        let texel = g.wad.pool[ix(src + (frac >> 16))]
+        let c = g.wad.colormap[ix(cmap + g.wad.translation[ix(table + texel.to_i32())].to_i32())]
+        g.rend.screen[at] = c
+        if low { g.rend.screen[at + 1] = c }
+        at += 320
+        frac += iscale
+    }
+}
+
+/// Draw one row of a floor or ceiling.
+@overflow(wrap)
+priv fn map_plane(mut g: Game, y: i32, x1: i32, x2: i32, height: i32, light: i32, src: i32, basex: i32, basey: i32) {
+    if x2 < x1 { return }
+    let distance = fixed_mul(height, g.rend.yslope[ix(y)])
+    let xstep = fixed_mul(distance, basex)
+    let ystep = fixed_mul(distance, basey)
+    let length = fixed_mul(distance, g.rend.distscale[ix(x1)])
+    let angle = g.rend.viewangle + g.rend.xtoviewangle[ix(x1)]
+    let xfrac = g.rend.viewx + fixed_mul(fcos(angle), length)
+    let yfrac = 0 - g.rend.viewy - fixed_mul(fsin(angle), length)
+    let index = distance.to_u32() >> 20
+    let cmap = if g.rend.fixedmap != 0 { g.rend.fixedmap } else { g.rend.zlight[ix(light * MAXLIGHTZ) + (if index > 127 { 127 } else { index.to_u64() })] }
+    // Like the DOS executable, keep x in the high half and y in the low half of one integer.
+    let pos = ((xfrac.to_u32() << 10) & 0xffff0000) | ((yfrac.to_u32() >> 6) & 0xffff)
+    let step = ((xstep.to_u32() << 10) & 0xffff0000) | ((ystep.to_u32() >> 6) & 0xffff)
+    let shift = g.rend.detailshift
+    let at = ix((y + g.rend.windowy) * SCREENWIDTH + g.rend.windowx + (x1 << shift))
+    for _x in x1..(x2 + 1) {
+        let texel = g.wad.pool[ix(src) + (((pos >> 4) & 0xfc0) | (pos >> 26)).to_u64()]
+        let c = g.wad.colormap[ix(cmap + texel.to_i32())]
+        g.rend.screen[at] = c
+        at += 1
+        if shift != 0 {
+            g.rend.screen[at] = c
+            at += 1
+        }
+        pos += step
+    }
+}
+
+// Visplanes.
+
+priv fn new_plane(mut g: Game, p: Visplane) -> i32 {
+    let n = g.rend.planes.len()
+    g.rend.planes.push(p)
+    let at = n * PLANESTRIDE.to_u64()
+    if g.rend.planerows.len() < at + PLANESTRIDE.to_u64() {
+        for _i in 0..PLANESTRIDE { g.rend.planerows.push(0) }
+    }
+    for i in 0..PLANEBOTTOM.to_u64() { g.rend.planerows[at + i] = 255 }
+    n.to_i32()
+}
+
+priv fn find_plane(mut g: Game, height0: i32, picnum: i32, light0: i32) -> i32 {
+    let sky = picnum == g.skyflatnum
+    let height = if sky { 0 } else { height0 }
+    let light = if sky { 0 } else { light0 }
+    for i in 0..g.rend.planes.len() {
+        let p = g.rend.planes[i]
+        if p.height == height && p.picnum == picnum && p.light == light { return i.to_i32() }
+    }
+    new_plane(mut g, Visplane { height, picnum, light, minx: SCREENWIDTH, maxx: -1 })
+}
+
+/// Extend a plane over new columns, or split it where it is already used.
+priv fn check_plane(mut g: Game, pl: i32, start: i32, stop: i32) -> i32 {
+    let p = g.rend.planes[ix(pl)]
+    let row = pl * PLANESTRIDE + 1
+    for x in imax(start, p.minx)..(imin(stop, p.maxx) + 1) {
+        if g.rend.planerows[ix(row + x)] != 255 { return new_plane(mut g, Visplane { height: p.height, picnum: p.picnum, light: p.light, minx: start, maxx: stop }) }
+    }
+    g.rend.planes[ix(pl)].minx = imin(start, p.minx)
+    g.rend.planes[ix(pl)].maxx = imax(stop, p.maxx)
+    pl
+}
+
+@overflow(wrap)
+priv fn draw_sky_plane(mut g: Game, row: i32, p: Visplane) {
+    for x in p.minx..(p.maxx + 1) {
+        let yl = g.rend.planerows[ix(row + x)].to_i32()
+        let yh = g.rend.planerows[ix(row + PLANEBOTTOM + x)].to_i32()
+        if yl <= yh {
+            let angle = ((g.rend.viewangle + g.rend.xtoviewangle[ix(x)]) >> 22).to_i32()
+            let src = get_column(g.wad, g.wad.textrans[ix(g.skytexture)], angle)
+            draw_column(mut g, x, yl, yh, g.rend.pspriteiscale >> g.rend.detailshift, 100 * FRACUNIT, src, 0)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn draw_flat_plane(mut g: Game, row: i32, p: Visplane, basex: i32, basey: i32) {
+    let src = g.wad.lumps[ix(g.wad.firstflat + g.wad.flattrans[ix(p.picnum)])].pos
+    let height = iabs(p.height - g.rend.viewz)
+    let light = imax(imin((p.light >> 4) + g.rend.extralight, 15), 0)
+    g.rend.planerows[ix(row + p.maxx + 1)] = 255
+    g.rend.planerows[ix(row + p.minx - 1)] = 255
+    for x in p.minx..(p.maxx + 2) {
+        let t1 = g.rend.planerows[ix(row + x - 1)].to_i32()
+        let b1 = g.rend.planerows[ix(row + PLANEBOTTOM + x - 1)].to_i32()
+        let t2 = g.rend.planerows[ix(row + x)].to_i32()
+        let b2 = g.rend.planerows[ix(row + PLANEBOTTOM + x)].to_i32()
+        while t1 < t2 && t1 <= b1 {
+            map_plane(mut g, t1, g.rend.spanstart[ix(t1)], x - 1, height, light, src, basex, basey)
+            t1 += 1
+        }
+        while b1 > b2 && b1 >= t1 {
+            map_plane(mut g, b1, g.rend.spanstart[ix(b1)], x - 1, height, light, src, basex, basey)
+            b1 -= 1
+        }
+        while t2 < t1 && t2 <= b2 {
+            g.rend.spanstart[ix(t2)] = x
+            t2 += 1
+        }
+        while b2 > b1 && b2 >= t2 {
+            g.rend.spanstart[ix(b2)] = x
+            b2 -= 1
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn draw_planes(mut g: Game) {
+    let a = g.rend.viewangle - ANG90
+    let basex = fixed_div(fcos(a), g.rend.centerxfrac)
+    let basey = 0 - fixed_div(fsin(a), g.rend.centerxfrac)
+    for i in 0..g.rend.planes.len().to_i32() {
+        let p = g.rend.planes[ix(i)]
+        if p.minx > p.maxx { continue }
+        let row = i * PLANESTRIDE + 1
+        if p.picnum == g.skyflatnum { draw_sky_plane(mut g, row, p) } else { draw_flat_plane(mut g, row, p, basex, basey) }
+    }
+}
+
+// Walls.
+
+@overflow(wrap)
+priv fn scale_from_angle(g: Game, visangle: u32, normal: u32, distance: i32) -> i32 {
+    let sinea = fsin(ANG90 + (visangle - g.rend.viewangle))
+    let sineb = fsin(ANG90 + (visangle - normal))
+    let num = fixed_mul(g.rend.projection, sineb) << g.rend.detailshift
+    let den = fixed_mul(distance, sinea)
+    if den > (num >> 16) { imax(imin(fixed_div(num, den), 64 * FRACUNIT), 256) } else { 64 * FRACUNIT }
+}
+
+@overflow(wrap)
+priv fn point_to_dist(g: Game, x: i32, y: i32) -> i32 {
+    let a = iabs(x - g.rend.viewx)
+    let b = iabs(y - g.rend.viewy)
+    let dx = imax(a, b)
+    let dy = imin(a, b)
+    if dx == 0 { return 0 }
+    fixed_div(dx, fsin(TANTOANGLE[ix(fixed_div(dy, dx) >> 5)] + ANG90))
+}
+
+/// First entry of the wall light row for a sector light and wall direction.
+priv fn wall_light(g: Game, light: i32, seg: i32) -> i32 {
+    let s = g.segs[ix(seg)]
+    let a = g.vertexes[ix(s.v1)]
+    let b = g.vertexes[ix(s.v2)]
+    let n = (light >> 4) + g.rend.extralight
+    if a.y == b.y { n -= 1 } else if a.x == b.x { n += 1 }
+    imax(imin(n, 15), 0) * MAXLIGHTSCALE
+}
+
+@inline
+priv fn scaled_map(g: Game, lights: i32, scale: i32) -> i32 {
+    if g.rend.fixedmap != 0 { return g.rend.fixedmap }
+    let index = scale.to_u32() >> 12
+    g.rend.scalelight[ix(lights) + (if index > 47 { 47 } else { index.to_u64() })]
+}
+
+@inline
+priv fn inverse_scale(scale: i32) -> i32 {
+    let s = scale.to_u32()
+    (0xffffffff / (if s == 0 { 1 } else { s })).to_i32()
+}
+
+@derive(Copy)
+priv struct Wall {
+    x: i32
+    stop: i32
+    scale: i32
+    scalestep: i32 = 0
+    topfrac: i32 = 0
+    topstep: i32 = 0
+    bottomfrac: i32 = 0
+    bottomstep: i32 = 0
+    pixhigh: i32 = 0
+    pixhighstep: i32 = 0
+    pixlow: i32 = 0
+    pixlowstep: i32 = 0
+    mid: i32 = 0
+    top: i32 = 0
+    bottom: i32 = 0
+    midmid: i32 = 0
+    topmid: i32 = 0
+    bottommid: i32 = 0
+    masked: i32 = -1000000
+    markfloor: bool = false
+    markceiling: bool = false
+    offset: i32 = 0
+    distance: i32 = 0
+    centerangle: u32 = 0
+    lights: i32 = 0
+}
+
+@overflow(wrap)
+priv fn render_seg_loop(mut g: Game, w0: Wall) {
+    let w = w0
+    let textured = w.mid != 0 || w.top != 0 || w.bottom != 0 || w.masked != NOCLIP
+    let ceilrow = g.rend.ceilingplane * PLANESTRIDE + 1
+    let floorrow = g.rend.floorplane * PLANESTRIDE + 1
+    while w.x < w.stop {
+        let x = w.x
+        let cc = g.rend.ceilingclip[ix(x)]
+        let fc = g.rend.floorclip[ix(x)]
+        let yl = imax((w.topfrac + 4095) >> 12, cc + 1)
+        if w.markceiling {
+            let bottom = imin(yl - 1, fc - 1)
+            if cc + 1 <= bottom {
+                g.rend.planerows[ix(ceilrow + x)] = (cc + 1).to_u8()
+                g.rend.planerows[ix(ceilrow + PLANEBOTTOM + x)] = bottom.to_u8()
+            }
+        }
+        let yh = imin(w.bottomfrac >> 12, fc - 1)
+        if w.markfloor {
+            let top = imax(yh + 1, cc + 1)
+            if top <= fc - 1 {
+                g.rend.planerows[ix(floorrow + x)] = top.to_u8()
+                g.rend.planerows[ix(floorrow + PLANEBOTTOM + x)] = (fc - 1).to_u8()
+            }
+        }
+        let texcol: i32 = 0
+        let cmap: i32 = 0
+        let iscale: i32 = 0
+        if textured {
+            let angle = (w.centerangle + g.rend.xtoviewangle[ix(x)]) >> ANGSHIFT
+            texcol = (w.offset - fixed_mul(FINETANGENT[(angle & 4095).to_u64()], w.distance)) >> 16
+            cmap = scaled_map(g, w.lights, w.scale)
+            iscale = inverse_scale(w.scale)
+        }
+        if w.mid != 0 {
+            let src = get_column(g.wad, w.mid, texcol)
+            draw_column(mut g, x, yl, yh, iscale, w.midmid, src, cmap)
+            g.rend.ceilingclip[ix(x)] = g.rend.viewheight
+            g.rend.floorclip[ix(x)] = -1
+        } else {
+            if w.top != 0 {
+                let mid = imin(w.pixhigh >> 12, fc - 1)
+                w.pixhigh += w.pixhighstep
+                if mid >= yl {
+                    let src = get_column(g.wad, w.top, texcol)
+                    draw_column(mut g, x, yl, mid, iscale, w.topmid, src, cmap)
+                    g.rend.ceilingclip[ix(x)] = mid
+                } else {
+                    g.rend.ceilingclip[ix(x)] = yl - 1
+                }
+            } else if w.markceiling {
+                g.rend.ceilingclip[ix(x)] = yl - 1
+            }
+            if w.bottom != 0 {
+                let mid = imax((w.pixlow + 4095) >> 12, g.rend.ceilingclip[ix(x)] + 1)
+                w.pixlow += w.pixlowstep
+                if mid <= yh {
+                    let src = get_column(g.wad, w.bottom, texcol)
+                    draw_column(mut g, x, mid, yh, iscale, w.bottommid, src, cmap)
+                    g.rend.floorclip[ix(x)] = mid
+                } else {
+                    g.rend.floorclip[ix(x)] = yh + 1
+                }
+            } else if w.markfloor {
+                g.rend.floorclip[ix(x)] = yh + 1
+            }
+            if w.masked != NOCLIP { g.rend.openings[ix(w.masked + x)] = texcol }
+        }
+        w.scale += w.scalestep
+        w.topfrac += w.topstep
+        w.bottomfrac += w.bottomstep
+        w.x = x + 1
+    }
+}
+
+/// Set the parts of a two-sided wall that depend on both sectors.
+@overflow(wrap)
+priv fn setup_two_sided(mut g: Game, mut w: Wall, mut ds: DrawSeg, f: Sector, b: Sector, sd: Side, flags: i32) -> i32 {
+    let viewz = g.rend.viewz
+    let worldtop = f.ceilingheight - viewz
+    let worldbottom = f.floorheight - viewz
+    if f.floorheight > b.floorheight {
+        ds.silhouette = SIL_BOTTOM
+        ds.bsil = f.floorheight
+    } else if b.floorheight > viewz {
+        ds.silhouette = SIL_BOTTOM
+        ds.bsil = MAXINT
+    }
+    if f.ceilingheight < b.ceilingheight {
+        ds.silhouette |= SIL_TOP
+        ds.tsil = f.ceilingheight
+    } else if b.ceilingheight < viewz {
+        ds.silhouette |= SIL_TOP
+        ds.tsil = MININT
+    }
+    if b.ceilingheight <= f.floorheight {
+        ds.botclip = CLIP_NONE
+        ds.bsil = MAXINT
+        ds.silhouette |= SIL_BOTTOM
+    }
+    if b.floorheight >= f.ceilingheight {
+        ds.topclip = CLIP_FULL
+        ds.tsil = MININT
+        ds.silhouette |= SIL_TOP
+    }
+    let worldhigh = b.ceilingheight - viewz
+    let worldlow = b.floorheight - viewz
+    if f.ceilingpic == g.skyflatnum && b.ceilingpic == g.skyflatnum { worldtop = worldhigh }
+    let closed = b.ceilingheight <= f.floorheight || b.floorheight >= f.ceilingheight
+    w.markfloor = closed || worldlow != worldbottom || b.floorpic != f.floorpic || b.lightlevel != f.lightlevel
+    w.markceiling = closed || worldhigh != worldtop || b.ceilingpic != f.ceilingpic || b.lightlevel != f.lightlevel
+    if worldhigh < worldtop {
+        w.top = g.wad.textrans[ix(sd.toptexture)]
+        w.topmid = if (flags & ML_DONTPEGTOP) != 0 { worldtop } else { b.ceilingheight + g.wad.texheight[ix(sd.toptexture)] - viewz }
+        w.pixhigh = (g.rend.centeryfrac >> 4) - fixed_mul(worldhigh >> 4, w.scale)
+        w.pixhighstep = 0 - fixed_mul(w.scalestep, worldhigh >> 4)
+    }
+    if worldlow > worldbottom {
+        w.bottom = g.wad.textrans[ix(sd.bottomtexture)]
+        w.bottommid = if (flags & ML_DONTPEGBOTTOM) != 0 { worldtop } else { worldlow }
+        w.pixlow = (g.rend.centeryfrac >> 4) - fixed_mul(worldlow >> 4, w.scale)
+        w.pixlowstep = 0 - fixed_mul(w.scalestep, worldlow >> 4)
+    }
+    w.topmid += sd.rowoffset
+    w.bottommid += sd.rowoffset
+    if sd.midtexture != 0 {
+        w.masked = g.rend.openings.len().to_i32() - w.x
+        ds.masked = w.masked
+        for _i in w.x..w.stop { g.rend.openings.push(0) }
+    }
+    worldtop
+}
+
+/// Copy the current clip row into `openings` and return its base.
+priv fn save_clip(mut g: Game, start: i32, stop: i32, ceiling: bool) -> i32 {
+    let base = g.rend.openings.len().to_i32() - start
+    for x in start..(stop + 1) {
+        let v = if ceiling { g.rend.ceilingclip[ix(x)] } else { g.rend.floorclip[ix(x)] }
+        g.rend.openings.push(v)
+    }
+    base
+}
+
+@overflow(wrap)
+priv fn store_wall_range(mut g: Game, start: i32, stop: i32) {
+    let seg = g.segs[ix(g.rend.curseg)]
+    let sd = g.sides[ix(seg.side)]
+    g.lines[ix(seg.line)].flags |= ML_MAPPED
+    let flags = g.lines[ix(seg.line)].flags
+    let normal = seg.angle + ANG90
+    let off = iabs((normal - g.rend.rw_angle1).to_i32()).to_u32()
+    if off > ANG90 { off = ANG90 }
+    let v1 = g.vertexes[ix(seg.v1)]
+    let hyp = point_to_dist(g, v1.x, v1.y)
+    let distance = fixed_mul(hyp, fsin(ANG90 - off))
+    let scale = scale_from_angle(g, g.rend.viewangle + g.rend.xtoviewangle[ix(start)], normal, distance)
+    let w = Wall { x: start, stop: stop + 1, scale, distance }
+    let ds = DrawSeg { seg: g.rend.curseg, x1: start, x2: stop, scale1: scale, scale2: scale }
+    if stop > start {
+        ds.scale2 = scale_from_angle(g, g.rend.viewangle + g.rend.xtoviewangle[ix(stop)], normal, distance)
+        w.scalestep = (ds.scale2 - scale) / (stop - start)
+        ds.scalestep = w.scalestep
+    }
+    let f = g.sectors[ix(g.rend.front)]
+    let viewz = g.rend.viewz
+    let worldtop = f.ceilingheight - viewz
+    let worldbottom = f.floorheight - viewz
+    if seg.back < 0 {
+        w.mid = g.wad.textrans[ix(sd.midtexture)]
+        w.markfloor = true
+        w.markceiling = true
+        w.midmid = sd.rowoffset + (if (flags & ML_DONTPEGBOTTOM) != 0 { f.floorheight + g.wad.texheight[ix(sd.midtexture)] - viewz } else { worldtop })
+        ds.silhouette = SIL_BOTTOM | SIL_TOP
+        ds.topclip = CLIP_FULL
+        ds.botclip = CLIP_NONE
+        ds.bsil = MAXINT
+        ds.tsil = MININT
+    } else {
+        let b = g.sectors[ix(seg.back)]
+        worldtop = setup_two_sided(mut g, mut w, mut ds, f, b, sd, flags)
+    }
+    if w.mid != 0 || w.top != 0 || w.bottom != 0 || w.masked != NOCLIP {
+        let a = normal - g.rend.rw_angle1
+        if a > ANG180 { a = 0 - a }
+        if a > ANG90 { a = ANG90 }
+        w.offset = fixed_mul(hyp, fsin(a))
+        if normal - g.rend.rw_angle1 < ANG180 { w.offset = 0 - w.offset }
+        w.offset += sd.textureoffset + seg.offset
+        w.centerangle = ANG90 + g.rend.viewangle - normal
+        w.lights = wall_light(g, f.lightlevel, g.rend.curseg)
+    }
+    if f.floorheight >= viewz { w.markfloor = false }
+    if f.ceilingheight <= viewz && f.ceilingpic != g.skyflatnum { w.markceiling = false }
+    w.topstep = 0 - fixed_mul(w.scalestep, worldtop >> 4)
+    w.topfrac = (g.rend.centeryfrac >> 4) - fixed_mul(worldtop >> 4, scale)
+    w.bottomstep = 0 - fixed_mul(w.scalestep, worldbottom >> 4)
+    w.bottomfrac = (g.rend.centeryfrac >> 4) - fixed_mul(worldbottom >> 4, scale)
+    if w.markceiling { g.rend.ceilingplane = check_plane(mut g, g.rend.ceilingplane, start, stop) }
+    if w.markfloor { g.rend.floorplane = check_plane(mut g, g.rend.floorplane, start, stop) }
+    render_seg_loop(mut g, w)
+    let masked = w.masked != NOCLIP
+    if ((ds.silhouette & SIL_TOP) != 0 || masked) && ds.topclip == NOCLIP { ds.topclip = save_clip(mut g, start, stop, true) }
+    if ((ds.silhouette & SIL_BOTTOM) != 0 || masked) && ds.botclip == NOCLIP { ds.botclip = save_clip(mut g, start, stop, false) }
+    if masked && (ds.silhouette & SIL_TOP) == 0 {
+        ds.silhouette |= SIL_TOP
+        ds.tsil = MININT
+    }
+    if masked && (ds.silhouette & SIL_BOTTOM) == 0 {
+        ds.silhouette |= SIL_BOTTOM
+        ds.bsil = MAXINT
+    }
+    g.rend.drawsegs.push(ds)
+}
+
+/// Draw the parts of a wall not hidden by solid walls. A solid wall then hides what is behind it.
+@overflow(wrap)
+priv fn clip_wall(mut g: Game, first: i32, last: i32, solid: bool) {
+    let s: u64 = 0
+    while g.rend.solid[s].last < first - 1 { s += 1 }
+    let r = g.rend.solid[s]
+    if first < r.first {
+        if last < r.first - 1 {
+            store_wall_range(mut g, first, last)
+            if solid {
+                g.rend.solid.push(ClipRange { first: 0, last: 0 })
+                let i = g.rend.solid.len() - 1
+                while i > s {
+                    g.rend.solid[i] = g.rend.solid[i - 1]
+                    i -= 1
+                }
+                g.rend.solid[s] = ClipRange { first, last }
+            }
+            return
+        }
+        store_wall_range(mut g, first, r.first - 1)
+        if solid { g.rend.solid[s].first = first }
+    }
+    if last <= r.last { return }
+    let next = s
+    let end = last
+    while last >= g.rend.solid[next + 1].first - 1 {
+        store_wall_range(mut g, g.rend.solid[next].last + 1, g.rend.solid[next + 1].first - 1)
+        next += 1
+        if last <= g.rend.solid[next].last {
+            end = g.rend.solid[next].last
+            break
+        }
+    }
+    if end == last && last > g.rend.solid[next].last { store_wall_range(mut g, g.rend.solid[next].last + 1, last) }
+    if !solid { return }
+    g.rend.solid[s].last = end
+    if next > s {
+        let gap = next - s
+        for i in (s + 1)..(g.rend.solid.len() - gap) { g.rend.solid[i] = g.rend.solid[i + gap] }
+        g.rend.solid.truncate(g.rend.solid.len() - gap)
+    }
+}
+
+/// Screen columns spanned by two view-relative angles, or `(0, 0)` when nothing shows.
+@overflow(wrap)
+priv fn angle_columns(g: Game, a1: u32, a2: u32, span: u32) -> (i32, i32) {
+    let clip = g.rend.clipangle
+    let angle1 = a1
+    let angle2 = a2
+    let t = angle1 + clip
+    if t > 2 * clip {
+        if t - 2 * clip >= span { return (0, 0) }
+        angle1 = clip
+    }
+    t = clip - angle2
+    if t > 2 * clip {
+        if t - 2 * clip >= span { return (0, 0) }
+        angle2 = 0 - clip
+    }
+    (g.rend.viewangletox[((angle1 + ANG90) >> ANGSHIFT).to_u64()], g.rend.viewangletox[((angle2 + ANG90) >> ANGSHIFT).to_u64()])
+}
+
+@overflow(wrap)
+priv fn add_line(mut g: Game, n: i32) {
+    g.rend.curseg = n
+    let seg = g.segs[ix(n)]
+    let a = g.vertexes[ix(seg.v1)]
+    let b = g.vertexes[ix(seg.v2)]
+    let angle1 = point_to_angle2(g.rend.viewx, g.rend.viewy, a.x, a.y)
+    let angle2 = point_to_angle2(g.rend.viewx, g.rend.viewy, b.x, b.y)
+    let span = angle1 - angle2
+    if span >= ANG180 { return }
+    g.rend.rw_angle1 = angle1
+    let (x1, x2) = angle_columns(g, angle1 - g.rend.viewangle, angle2 - g.rend.viewangle, span)
+    if x1 == x2 { return }
+    if seg.back < 0 { clip_wall(mut g, x1, x2 - 1, true); return }
+    let f = g.sectors[ix(g.rend.front)]
+    let k = g.sectors[ix(seg.back)]
+    if k.ceilingheight <= f.floorheight || k.floorheight >= f.ceilingheight { clip_wall(mut g, x1, x2 - 1, true); return }
+    if k.ceilingheight == f.ceilingheight && k.floorheight == f.floorheight && k.ceilingpic == f.ceilingpic && k.floorpic == f.floorpic && k.lightlevel == f.lightlevel && g.sides[ix(seg.side)].midtexture == 0 { return }
+    clip_wall(mut g, x1, x2 - 1, false)
+}
+
+/// Whether any part of a node's box could be visible.
+@overflow(wrap)
+priv fn check_bbox(g: Game, box_: [i32; 4]) -> bool {
+    let vx = g.rend.viewx
+    let vy = g.rend.viewy
+    let bx = if vx <= box_[BOXLEFT] { 0u64 } else if vx < box_[BOXRIGHT] { 1u64 } else { 2u64 }
+    let by = if vy >= box_[BOXTOP] { 0u64 } else if vy > box_[BOXBOTTOM] { 1u64 } else { 2u64 }
+    let pos = by * 4 + bx
+    if pos == 5 { return true }
+    let c = pos * 4
+    let angle1 = point_to_angle2(vx, vy, box_[ix(CHECKCOORD[c])], box_[ix(CHECKCOORD[c + 1])]) - g.rend.viewangle
+    let angle2 = point_to_angle2(vx, vy, box_[ix(CHECKCOORD[c + 2])], box_[ix(CHECKCOORD[c + 3])]) - g.rend.viewangle
+    let span = angle1 - angle2
+    if span >= ANG180 { return true }
+    let (x1, x2) = angle_columns(g, angle1, angle2, span)
+    if x1 == x2 { return false }
+    let s: u64 = 0
+    while g.rend.solid[s].last < x2 - 1 { s += 1 }
+    !(x1 >= g.rend.solid[s].first && x2 - 1 <= g.rend.solid[s].last)
+}
+
+priv fn render_subsector(mut g: Game, n: i32) {
+    let sub = g.subsectors[ix(n)]
+    let f = g.sectors[ix(sub.sector)]
+    g.rend.front = sub.sector
+    g.rend.floorplane = if f.floorheight < g.rend.viewz { find_plane(mut g, f.floorheight, f.floorpic, f.lightlevel) } else { -1 }
+    g.rend.ceilingplane = if f.ceilingheight > g.rend.viewz || f.ceilingpic == g.skyflatnum { find_plane(mut g, f.ceilingheight, f.ceilingpic, f.lightlevel) } else { -1 }
+    add_sprites(mut g, sub.sector)
+    for i in 0..sub.numlines { add_line(mut g, sub.firstline + i) }
+}
+
+priv fn render_node(mut g: Game, n: i32) {
+    if (n & 0x8000) != 0 { render_subsector(mut g, n & 0x7fff); return }
+    let node = g.nodes[ix(n)]
+    let back = behind_line(g.rend.viewx, g.rend.viewy, node.x, node.y, node.dx, node.dy)
+    render_node(mut g, if back { node.child1 } else { node.child0 })
+    if check_bbox(g, if back { node.bbox0 } else { node.bbox1 }) { render_node(mut g, if back { node.child0 } else { node.child1 }) }
+}
+
+// Sprites.
+
+@overflow(wrap)
+priv fn project_sprite(mut g: Game, m: Mobj, lights: i32) {
+    let trx = m.x - g.rend.viewx
+    let try_ = m.y - g.rend.viewy
+    let tz = fixed_mul(trx, g.rend.viewcos) + fixed_mul(try_, g.rend.viewsin)
+    if tz < 4 * FRACUNIT { return }
+    let xscale = fixed_div(g.rend.projection, tz)
+    let tx = fixed_mul(trx, g.rend.viewsin) - fixed_mul(try_, g.rend.viewcos)
+    if iabs(tx) > (tz << 2) { return }
+    let def = g.wad.sprites[ix(m.sprite)]
+    let frame = m.frame & FF_FRAMEMASK
+    if frame >= def.count { return }
+    let fr = g.wad.frames[ix(def.first + frame)]
+    let rot: u64 = 0
+    if fr.rotate == 1 { rot = ((point_to_angle2(g.rend.viewx, g.rend.viewy, m.x, m.y) - m.angle + ANG45 / 2 * 9) >> 29).to_u64() }
+    if fr.lump[rot] < 0 { return }
+    let lump = ix(fr.lump[rot])
+    tx -= g.wad.spriteoffset[lump]
+    let x1 = (g.rend.centerxfrac + fixed_mul(tx, xscale)) >> 16
+    if x1 > g.rend.viewwidth { return }
+    let x2 = ((g.rend.centerxfrac + fixed_mul(tx + g.wad.spritewidth[lump], xscale)) >> 16) - 1
+    if x2 < 0 { return }
+    let gzt = m.z + g.wad.spritetopoffset[lump]
+    let iscale = fixed_div(FRACUNIT, xscale)
+    let flip = fr.flip[rot] != 0
+    let xiscale = if flip { 0 - iscale } else { iscale }
+    let startfrac = (if flip { g.wad.spritewidth[lump] - 1 } else { 0 }) + (if x1 < 0 { xiscale * (0 - x1) } else { 0 })
+    let cmap = if (m.flags & MF_SHADOW) != 0 { FUZZCOLORMAP } else if g.rend.fixedmap != 0 { g.rend.fixedmap } else if (m.frame & FF_FULLBRIGHT) != 0 { 0 } else { scaled_map(g, lights, xscale << g.rend.detailshift) }
+    g.rend.sprites.push(VisSprite {
+        x1: imax(x1, 0), x2: imin(x2, g.rend.viewwidth - 1), gx: m.x, gy: m.y, gz: m.z, gzt, startfrac,
+        scale: xscale << g.rend.detailshift, xiscale, texmid: gzt - g.rend.viewz, lump: fr.lump[rot], cmap, flags: m.flags,
+    })
+}
+
+priv fn add_sprites(mut g: Game, sec: i32) {
+    let s = ix(sec)
+    if g.sectors[s].validcount == g.validcount { return }
+    g.sectors[s].validcount = g.validcount
+    let lights = imax(imin((g.sectors[s].lightlevel >> 4) + g.rend.extralight, 15), 0) * MAXLIGHTSCALE
+    let m = g.sectors[s].thinglist
+    while m >= 0 {
+        let mo = g.mobjs[ix(m)]
+        project_sprite(mut g, mo, lights)
+        m = mo.snext
+    }
+}
+
+/// Draw the posts of one column at pool offset `col0`, clipped by two rows of `openings`.
+@overflow(wrap)
+priv fn draw_masked_column(mut g: Game, x: i32, col0: i32, scale: i32, iscale: i32, texmid: i32, cmap: i32, flags: i32, botclip: i32, topclip: i32) {
+    let col = col0
+    let top = g.rend.centeryfrac - fixed_mul(texmid, scale)
+    let limit = g.wad.pool.len().to_i32()
+    while col + 3 < limit && g.wad.pool[ix(col)] != 255 {
+        let delta = g.wad.pool[ix(col)].to_i32()
+        let len = g.wad.pool[ix(col + 1)].to_i32()
+        let topscreen = top + scale * delta
+        let yl = imax((topscreen + FRACUNIT - 1) >> 16, g.rend.openings[ix(topclip + x)] + 1)
+        let yh = imin((topscreen + scale * len - 1) >> 16, g.rend.openings[ix(botclip + x)] - 1)
+        if yl <= yh {
+            let mid = texmid - (delta << 16)
+            if cmap == FUZZCOLORMAP {
+                draw_fuzz_column(mut g, x, yl, yh)
+            } else if (flags & MF_TRANSLATION) != 0 {
+                draw_translated_column(mut g, x, yl, yh, iscale, mid, col + 3, cmap, ((flags & MF_TRANSLATION) >> 18) - 256)
+            } else {
+                draw_column(mut g, x, yl, yh, iscale, mid, col + 3, cmap)
+            }
+        }
+        col += len + 4
+    }
+}
+
+@overflow(wrap)
+priv fn draw_vis_sprite(mut g: Game, v: VisSprite, botclip: i32, topclip: i32) {
+    let p = g.wad.lumps[ix(g.wad.firstsprite + v.lump)].pos
+    let width = rd16(g.wad.pool, p)
+    let iscale = iabs(v.xiscale) >> g.rend.detailshift
+    let frac = v.startfrac
+    for x in v.x1..(v.x2 + 1) {
+        let c = imax(imin(frac >> 16, width - 1), 0)
+        let col = p + rd32(g.wad.pool, p + 8 + c * 4)
+        draw_masked_column(mut g, x, col, v.scale, iscale, v.texmid, v.cmap, v.flags, botclip, topclip)
+        frac += v.xiscale
+    }
+}
+
+/// Draw see-through wall columns `x1..=x2` that haven't been drawn yet.
+@overflow(wrap)
+priv fn render_masked_range(mut g: Game, d: u64, x1: i32, x2: i32) {
+    let ds = g.rend.drawsegs[d]
+    let seg = g.segs[ix(ds.seg)]
+    let sd = g.sides[ix(seg.side)]
+    let f = g.sectors[ix(seg.front)]
+    let b = g.sectors[ix(seg.back)]
+    let tex = g.wad.textrans[ix(sd.midtexture)]
+    let lights = wall_light(g, f.lightlevel, ds.seg)
+    let bottom = (g.lines[ix(seg.line)].flags & ML_DONTPEGBOTTOM) != 0
+    let texmid = sd.rowoffset - g.rend.viewz + (if bottom { imax(f.floorheight, b.floorheight) + g.wad.texheight[ix(tex)] } else { imin(f.ceilingheight, b.ceilingheight) })
+    let scale = ds.scale1 + (x1 - ds.x1) * ds.scalestep
+    for x in x1..(x2 + 1) {
+        let c = g.rend.openings[ix(ds.masked + x)]
+        if c != MAXINT {
+            let cmap = scaled_map(g, lights, scale)
+            let iscale = inverse_scale(scale)
+            let src = get_column(g.wad, tex, c)
+            if src >= g.wad.composed {
+                // A column built from several patches has no posts, so draw it whole.
+                let top = g.rend.centeryfrac - fixed_mul(texmid, scale)
+                let yl = imax((top + FRACUNIT - 1) >> 16, g.rend.openings[ix(ds.topclip + x)] + 1)
+                let yh = imin((top + scale * (g.wad.texheight[ix(tex)] >> 16) - 1) >> 16, g.rend.openings[ix(ds.botclip + x)] - 1)
+                draw_column(mut g, x, yl, yh, iscale, texmid, src, cmap)
+            } else {
+                draw_masked_column(mut g, x, src - 3, scale, iscale, texmid, cmap, 0, ds.botclip, ds.topclip)
+            }
+            g.rend.openings[ix(ds.masked + x)] = MAXINT
+        }
+        scale += ds.scalestep
+    }
+}
+
+/// Whether a sprite is behind a wall.
+@overflow(wrap)
+priv fn point_on_seg_side(g: Game, x: i32, y: i32, seg: i32) -> bool {
+    let s = g.segs[ix(seg)]
+    let a = g.vertexes[ix(s.v1)]
+    let b = g.vertexes[ix(s.v2)]
+    behind_line(x, y, a.x, a.y, b.x - a.x, b.y - a.y)
+}
+
+priv fn draw_sprite(mut g: Game, v: VisSprite) {
+    for x in v.x1..(v.x2 + 1) {
+        g.rend.openings[ix(CLIP_BOT + x)] = -2
+        g.rend.openings[ix(CLIP_TOP + x)] = -2
+    }
+    let d = g.rend.drawsegs.len()
+    while d > 0 {
+        d -= 1
+        let ds = g.rend.drawsegs[d]
+        if ds.x1 > v.x2 || ds.x2 < v.x1 || (ds.silhouette == 0 && ds.masked == NOCLIP) { continue }
+        let r1 = imax(ds.x1, v.x1)
+        let r2 = imin(ds.x2, v.x2)
+        let behind = imax(ds.scale1, ds.scale2) < v.scale || (imin(ds.scale1, ds.scale2) < v.scale && !point_on_seg_side(g, v.gx, v.gy, ds.seg))
+        if behind {
+            if ds.masked != NOCLIP { render_masked_range(mut g, d, r1, r2) }
+            continue
+        }
+        let bot = (ds.silhouette & SIL_BOTTOM) != 0 && v.gz < ds.bsil
+        let top = (ds.silhouette & SIL_TOP) != 0 && v.gzt > ds.tsil
+        for x in r1..(r2 + 1) {
+            if bot && g.rend.openings[ix(CLIP_BOT + x)] == -2 { g.rend.openings[ix(CLIP_BOT + x)] = g.rend.openings[ix(ds.botclip + x)] }
+            if top && g.rend.openings[ix(CLIP_TOP + x)] == -2 { g.rend.openings[ix(CLIP_TOP + x)] = g.rend.openings[ix(ds.topclip + x)] }
+        }
+    }
+    for x in v.x1..(v.x2 + 1) {
+        if g.rend.openings[ix(CLIP_BOT + x)] == -2 { g.rend.openings[ix(CLIP_BOT + x)] = g.rend.viewheight }
+        if g.rend.openings[ix(CLIP_TOP + x)] == -2 { g.rend.openings[ix(CLIP_TOP + x)] = -1 }
+    }
+    draw_vis_sprite(mut g, v, CLIP_BOT, CLIP_TOP)
+}
+
+@overflow(wrap)
+priv fn draw_weapon(mut g: Game, p: i32) {
+    let pl = g.players[ix(p)]
+    let light = g.sectors[ix(g.subsectors[ix(g.mobjs[ix(pl.mo)].subsector)].sector)].lightlevel
+    let lights = imax(imin((light >> 4) + g.rend.extralight, 15), 0) * MAXLIGHTSCALE
+    for psp in pl.psprites {
+        if psp.state == 0 { continue }
+        let st = g.states[ix(psp.state)]
+        let def = g.wad.sprites[ix(st.sprite)]
+        let frame = st.frame & FF_FRAMEMASK
+        if frame >= def.count { continue }
+        let fr = g.wad.frames[ix(def.first + frame)]
+        let lump = ix(fr.lump[0])
+        let tx = psp.sx - 160 * FRACUNIT - g.wad.spriteoffset[lump]
+        let x1 = (g.rend.centerxfrac + fixed_mul(tx, g.rend.pspritescale)) >> 16
+        if x1 > g.rend.viewwidth { continue }
+        let x2 = ((g.rend.centerxfrac + fixed_mul(tx + g.wad.spritewidth[lump], g.rend.pspritescale)) >> 16) - 1
+        if x2 < 0 { continue }
+        let flip = fr.flip[0] != 0
+        let xiscale = if flip { 0 - g.rend.pspriteiscale } else { g.rend.pspriteiscale }
+        let startfrac = (if flip { g.wad.spritewidth[lump] - 1 } else { 0 }) + (if x1 < 0 { xiscale * (0 - x1) } else { 0 })
+        let inv = pl.powers[ix(PW_INVISIBILITY)]
+        let cmap = if inv > 128 || (inv & 8) != 0 { FUZZCOLORMAP } else if g.rend.fixedmap != 0 { g.rend.fixedmap } else if (st.frame & FF_FULLBRIGHT) != 0 { 0 } else { g.rend.scalelight[ix(lights + MAXLIGHTSCALE - 1)] }
+        draw_vis_sprite(mut g, VisSprite {
+            x1: imax(x1, 0), x2: imin(x2, g.rend.viewwidth - 1), startfrac, scale: g.rend.pspritescale << g.rend.detailshift, xiscale,
+            texmid: 100 * FRACUNIT + FRACUNIT / 2 - (psp.sy - g.wad.spritetopoffset[lump]), lump: fr.lump[0], cmap, flags: 0,
+        }, CLIP_FULL, CLIP_NONE)
+    }
+}
+
+/// Draw sprites far to near, then the remaining see-through walls.
+priv fn draw_masked(mut g: Game) {
+    let n = g.rend.sprites.len()
+    let used: Vec<bool> = Vec.filled(n, false)
+    for _i in 0..n {
+        let best = n
+        for k in 0..n {
+            if !used[k] && (best == n || g.rend.sprites[k].scale < g.rend.sprites[best].scale) { best = k }
+        }
+        used[best] = true
+        let v = g.rend.sprites[best]
+        draw_sprite(mut g, v)
+    }
+    let d = g.rend.drawsegs.len()
+    while d > 0 {
+        d -= 1
+        let ds = g.rend.drawsegs[d]
+        if ds.masked != NOCLIP { render_masked_range(mut g, d, ds.x1, ds.x2) }
+    }
+}
+
+/// Render what a player sees into the view window.
+pub fn render_view(mut g: Game, p: i32) {
+    let pl = g.players[ix(p)]
+    let mo = g.mobjs[ix(pl.mo)]
+    g.rend.viewx = mo.x
+    g.rend.viewy = mo.y
+    g.rend.viewangle = mo.angle
+    g.rend.viewz = pl.viewz
+    g.rend.extralight = pl.extralight
+    g.rend.viewsin = fsin(mo.angle)
+    g.rend.viewcos = fcos(mo.angle)
+    g.rend.fixedmap = pl.fixedcolormap * 256
+    g.validcount += 1
+    g.rend.solid.clear()
+    g.rend.solid.push(ClipRange { first: -0x7fffffff, last: -1 })
+    g.rend.solid.push(ClipRange { first: g.rend.viewwidth, last: 0x7fffffff })
+    g.rend.drawsegs.clear()
+    g.rend.sprites.clear()
+    g.rend.planes.clear()
+    g.rend.openings.truncate(ix(CLIP_FREE))
+    for i in 0..ix(g.rend.viewwidth) {
+        g.rend.floorclip[i] = g.rend.viewheight
+        g.rend.ceilingclip[i] = -1
+    }
+    render_node(mut g, if g.nodes.len() == 0 { 0x8000 } else { g.nodes.len().to_i32() - 1 })
+    draw_planes(mut g)
+    draw_masked(mut g)
+    draw_weapon(mut g, p)
+}
+
+/// Draw the stone border around a reduced view.
+pub fn draw_border(mut g: Game) {
+    if g.rend.scaledwidth == SCREENWIDTH { return }
+    tile_flat(mut g, if g.gamemode == MODE_COMMERCIAL { "GRNROCK" } else { "FLOOR7_2" }, 168)
+    let x0 = g.rend.windowx
+    let y0 = g.rend.windowy
+    let w = g.rend.scaledwidth
+    let h = g.rend.viewheight
+    let k: i32 = 0
+    while k < w {
+        draw_patch(mut g, x0 + k, y0 - 8, "BRDR_T")
+        draw_patch(mut g, x0 + k, y0 + h, "BRDR_B")
+        k += 8
+    }
+    k = 0
+    while k < h {
+        draw_patch(mut g, x0 - 8, y0 + k, "BRDR_L")
+        draw_patch(mut g, x0 + w, y0 + k, "BRDR_R")
+        k += 8
+    }
+    draw_patch(mut g, x0 - 8, y0 - 8, "BRDR_TL")
+    draw_patch(mut g, x0 + w, y0 - 8, "BRDR_TR")
+    draw_patch(mut g, x0 - 8, y0 + h, "BRDR_BL")
+    draw_patch(mut g, x0 + w, y0 + h, "BRDR_BR")
+}

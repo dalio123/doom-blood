@@ -1,0 +1,224 @@
+/// The game as a WebAssembly module. `web/doom.js` calls these functions; there are no imports.
+///
+/// The page owns the clock, the screen, the speakers and the browser's storage. Everything the game
+/// remembers lives in one `WebGame`, kept in a box whose handle the page passes back.
+namespace doom
+
+priv struct WebGame {
+    g: Game
+    /// The six saved game files, and a bit for each that changed since the page last asked.
+    saves: Vec<Vec<u8>>
+    changed: u32 = 0
+    colors: Vec<u32>
+    shown: i32 = -1
+}
+
+/// Bits of the state that `doom_tics` and `doom_state` return.
+priv const WEB_QUIT: u32 = 1
+priv const WEB_MOUSE: u32 = 2
+priv const WEB_MENU: u32 = 4
+priv const WEB_PLAYING: u32 = 8
+/// The player is typing the name of a saved game, or being asked a yes or no question.
+priv const WEB_TYPING: u32 = 16
+priv const WEB_ASKING: u32 = 32
+
+priv fn web_state(w: WebGame) -> u32 {
+    let level = w.g.gamestate == GS_LEVEL && !w.g.demoplayback
+    let asking = w.g.menuactive || w.g.menu.message != ""
+    let s: u32 = 0
+    if w.g.quit { s |= WEB_QUIT }
+    if level && !asking && !w.g.paused { s |= WEB_MOUSE }
+    if asking { s |= WEB_MENU }
+    if level && w.g.usergame { s |= WEB_PLAYING }
+    if w.g.menu.typing { s |= WEB_TYPING }
+    if w.g.menu.message != "" { s |= WEB_ASKING }
+    s
+}
+
+/// Start from the bytes of a WAD and the settings text. Returns a handle, or 0 for a file that isn't a Doom WAD.
+pub fn web_start(wad: [u8], settings: [u8]) -> u64 {
+    let found: Option<Game> = try { .Some(game_new([copy_of(wad)])?) } catch { BadWad { .. } => .None }
+    if found is .Some(game) {
+        let g = game
+        use_config(mut g, std.json.decode<Config>(std.bytes.to_str(copy_of(settings)) ?? "") ?? Config {})
+        start_title(mut g)
+        let saves: Vec<Vec<u8>> = []
+        for _i in 0..6i32 { saves.push([]) }
+        return match std.hot.try_box_new<WebGame>(WebGame { g, saves, colors: Vec.filled(256, 0) }) {
+            .Ok(h) => h
+            .Err(_) => 0
+        }
+    }
+    0
+}
+
+/// Hand over a saved game file from the browser's storage.
+pub fn web_put_save(h: u64, slot: u32, data: [u8]) {
+    if slot > 5 { return }
+    std.hot.with_box_mut<WebGame, ()>(h, |mut w| {
+        w.saves[slot.to_u64()] = copy_of(data)
+        w.g.menu.slots[slot.to_u64()] = slot_name(w.saves[slot.to_u64()])
+    })
+}
+
+/// The saved games that changed since the last call, one bit each.
+pub fn web_changed_saves(h: u64) -> u32 {
+    std.hot.with_box_mut<WebGame, u32>(h, |mut w| {
+        let c = w.changed
+        w.changed = 0
+        c
+    })
+}
+
+priv fn fill(mut out: [u8], from: [u8]) -> u32 {
+    if from.len() <= out.len() { for i in 0..from.len() { out[i] = from[i] } }
+    from.len().to_u32()
+}
+
+/// Copy out a saved game file. Returns its size; nothing is copied when `out` is too small.
+pub fn web_get_save(h: u64, slot: u32, mut out: [u8]) -> u32 {
+    if slot > 5 { return 0 }
+    let b = std.hot.with_box_mut<WebGame, Vec<u8>>(h, |mut w| w.saves[slot.to_u64()].clone())
+    fill(mut out, b[0..])
+}
+
+/// Copy out the settings as text. Returns their size.
+pub fn web_get_settings(h: u64, mut out: [u8]) -> u32 {
+    let b = std.hot.with_box_mut<WebGame, Vec<u8>>(h, |mut w| {
+        let c = Config {}
+        keep_config(w.g, mut c)
+        std.bytes.of_str(std.json.encode(c))
+    })
+    fill(mut out, b[0..])
+}
+
+/// A key went down or up. `key` is one of the original's key codes.
+pub fn web_key(h: u64, key: i32, down: u32) {
+    std.hot.with_box_mut<WebGame, ()>(h, |mut w| { key_event(mut w.g, key, down != 0) })
+}
+
+/// Let go of every key, for when the page loses the keyboard.
+pub fn web_release(h: u64) {
+    std.hot.with_box_mut<WebGame, ()>(h, |mut w| { input_clear(mut w.g) })
+}
+
+priv fn web_files(mut w: WebGame) {
+    let slot = ix(w.g.menu.slot)
+    if w.g.gameaction == GA_SAVEGAME {
+        w.g.gameaction = GA_NOTHING
+        let name = w.g.menu.slots[slot].clone()
+        w.saves[slot] = save_bytes(mut w.g, name)
+        w.g.menu.slots[slot] = slot_name(w.saves[slot])
+        w.changed |= 1u32 << slot.to_u32()
+        w.g.message = TXT_GGSAVED
+    } else if w.g.gameaction == GA_LOADGAME {
+        w.g.gameaction = GA_NOTHING
+        let saved = w.saves[slot].clone()
+        load_or_explain(mut w.g, saved)
+    }
+}
+
+/// Run `count` tics (35 a second) and draw the result. Returns the state bits.
+pub fn web_tics(h: u64, count: u32, dx: i32, buttons: i32, wheel: i32) -> u32 {
+    std.hot.with_box_mut<WebGame, u32>(h, |mut w| {
+        if w.g.quit { return web_state(w) }
+        if w.g.rend.wiping {
+            wipe_step(mut w.g, count.to_i32())
+            menu_drawer(mut w.g)
+            return web_state(w)
+        }
+        for i in 0..count {
+            mouse_event(mut w.g, if i == 0 { dx } else { 0 }, buttons, if i == 0 { wheel } else { 0 })
+            run_tic(mut w.g)
+            web_files(mut w)
+            if w.g.quit { return web_state(w) }
+            sound_update(mut w.g)
+        }
+        if draw_frame(mut w.g) { wipe_start(mut w.g); wipe_step(mut w.g, 1) }
+        web_state(w)
+    })
+}
+
+/// Write the 320x200 screen as RGBA bytes.
+pub fn web_screen(h: u64, mut out: [u8]) {
+    let (screen, colors) = std.hot.with_box_mut<WebGame, (Vec<u8>, Vec<u32>)>(h, |mut w| {
+        let key = w.g.rend.palette * 8 + w.g.rend.gamma
+        if key != w.shown {
+            w.shown = key
+            for i in 0..256u64 { w.colors[i] = screen_color(w.g, i) }
+        }
+        (w.g.rend.screen.clone(), w.colors.clone())
+    })
+    if out.len() < 256000 { return }
+    for i in 0..64000u64 {
+        let c = colors[screen[i].to_u64()]
+        out[i * 4] = (c >> 16).to_u8()
+        out[i * 4 + 1] = ((c >> 8) & 255).to_u8()
+        out[i * 4 + 2] = (c & 255).to_u8()
+        out[i * 4 + 3] = 255
+    }
+}
+
+/// Write the next `samples` of sound: 44100 Hz, stereo, 16 bits.
+pub fn web_sound(h: u64, mut out: [u8], samples: i32) {
+    let b = std.hot.with_box_mut<WebGame, Vec<u8>>(h, |mut w| {
+        let pcm: Vec<u8> = []
+        mix_audio(mut w.g, mut pcm, samples)
+        pcm
+    })
+    let _ = fill(mut out, b[0..])
+}
+
+// The names the page calls.
+
+@export("doom_start")
+pub fn doom_start(wad: [u8], settings: [u8]) -> u64 { web_start(wad, settings) }
+
+@export("doom_put_save")
+pub fn doom_put_save(h: u64, slot: u32, data: [u8]) { web_put_save(h, slot, data) }
+
+@export("doom_changed_saves")
+pub fn doom_changed_saves(h: u64) -> u32 { web_changed_saves(h) }
+
+@export("doom_get_save")
+pub fn doom_get_save(h: u64, slot: u32, mut out: [u8]) -> u32 { web_get_save(h, slot, mut out) }
+
+@export("doom_get_settings")
+pub fn doom_get_settings(h: u64, mut out: [u8]) -> u32 { web_get_settings(h, mut out) }
+
+@export("doom_key")
+pub fn doom_key(h: u64, key: i32, down: u32) { web_key(h, key, down) }
+
+@export("doom_release")
+pub fn doom_release(h: u64) { web_release(h) }
+
+@export("doom_tics")
+pub fn doom_tics(h: u64, count: u32, dx: i32, buttons: i32, wheel: i32) -> u32 { web_tics(h, count, dx, buttons, wheel) }
+
+@export("doom_screen")
+pub fn doom_screen(h: u64, mut out: [u8]) { web_screen(h, mut out) }
+
+@export("doom_sound")
+pub fn doom_sound(h: u64, mut out: [u8], samples: i32) { web_sound(h, mut out, samples) }
+
+/// Keeps every export in the module. The page never calls it.
+@export("doom_root")
+pub fn web_root(flag: u32) -> u32 {
+    if flag == 1993 {
+        let b: [u8; 1] = [0]
+        let h = doom_start(b, b)
+        doom_put_save(h, 0, b)
+        doom_key(h, 0, 0)
+        doom_release(h)
+        doom_screen(h, mut b)
+        doom_sound(h, mut b, 0)
+        return doom_tics(h, 0, 0, 0, 0) + doom_changed_saves(h) + doom_get_save(h, 0, mut b) + doom_get_settings(h, mut b)
+    }
+    0
+}
+
+priv fn copy_of(b: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_bytes(b)
+    v
+}

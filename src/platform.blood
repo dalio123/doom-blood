@@ -1,0 +1,396 @@
+/// The window, keyboard, mouse, sound card and clock, and the main loop on Windows.
+namespace doom
+
+priv const TITLE: str = "Doom"
+/// Audio goes out in buffers of this many samples (14 ms).
+priv const BUFFERS: u64 = 6
+priv const BUFFERSAMPLES: i32 = 630
+priv const HEADERSIZE: u64 = 48
+priv const WS_WINDOW: u32 = 0x10cf0000
+priv const WS_BORDERLESS: u32 = 0x90000000
+priv const TICRATE: i64 = 35
+
+priv struct Platform {
+    hwnd: u64 = 0
+    wave: u64 = 0
+    /// Addresses of the audio buffer headers, each followed by its samples.
+    headers: Vec<u64> = []
+    fullscreen: bool = false
+    /// Window position to go back to after full screen.
+    old: Rect
+    captured: bool = false
+    buttons: i32 = 0
+    /// Mouse movement and wheel steps since the last tic.
+    dx: i32 = 0
+    wheel: i32 = 0
+    freq: i64 = 1
+    pixels: Vec<u32>
+    colors: Vec<u32>
+    /// Palette number and gamma that `colors` holds.
+    shown: i32 = -1
+}
+
+priv fn now(p: Platform) -> i64 needs { Win } {
+    let v: i64 = 0
+    Win.counter(mut v)
+    v / p.freq * 1000000 + v % p.freq * 1000000 / p.freq
+}
+
+priv fn show_error(hwnd: u64, text: str) needs { Win } { let _ = Win.message_box(hwnd, wide(text)[0..], wide(TITLE)[0..], 0x10) }
+
+// Window.
+
+priv fn open_window(mut p: Platform) -> bool needs { Win } {
+    let instance = Win.get_module_handle(.None)
+    // Windows runs its own window procedure, so nothing here is called back.
+    let proc = Win.get_proc_address(Win.get_module_handle(.Some(wide("user32.dll")[0..])), c"DefWindowProcW")
+    let class = keep_wide("BloodDoom")
+    let _ = Win.register_class(WndClass { size: 80, wndproc: proc, instance, cursor: Win.load_cursor(0, 32512), background: Win.stock_object(4), name: class })
+    let scale = imax(Win.dpi_for_system().to_i32(), 96)
+    let r = Rect { right: 960 * scale / 96, bottom: 720 * scale / 96 }
+    let _ = Win.adjust_rect(mut r, WS_WINDOW, 0, 0)
+    p.hwnd = Win.create_window(0, class, wide(TITLE)[0..], WS_WINDOW, -2147483648, -2147483648, r.right - r.left, r.bottom - r.top, 0, 0, instance, 0)
+    let _ = Win.set_foreground(p.hwnd)
+    p.hwnd != 0
+}
+
+priv fn toggle_fullscreen(mut p: Platform) needs { Win } {
+    p.fullscreen = !p.fullscreen
+    if p.fullscreen {
+        let _ = Win.window_rect(p.hwnd, mut p.old)
+        let m = MonitorInfo {}
+        let _ = Win.monitor_info(Win.monitor_from_window(p.hwnd, 2), mut m)
+        let _ = Win.set_window_long(p.hwnd, -16, WS_BORDERLESS.to_i64())
+        let _ = Win.set_window_pos(p.hwnd, 0, m.left, m.top, m.right - m.left, m.bottom - m.top, 0x24)
+    } else {
+        let _ = Win.set_window_long(p.hwnd, -16, WS_WINDOW.to_i64())
+        let _ = Win.set_window_pos(p.hwnd, 0, p.old.left, p.old.top, p.old.right - p.old.left, p.old.bottom - p.old.top, 0x24)
+    }
+}
+
+priv fn load_colors(mut p: Platform, g: Game) {
+    let key = g.rend.palette * 8 + g.rend.gamma
+    if key == p.shown { return }
+    p.shown = key
+    for i in 0..256u64 { p.colors[i] = screen_color(g, i) }
+}
+
+/// Show the finished frame, stretched to the 4:3 shape it had on a CRT.
+priv fn present(mut p: Platform, g: Game) needs { Win } {
+    load_colors(mut p, g)
+    for i in 0..64000u64 { p.pixels[i] = p.colors[g.rend.screen[i].to_u64()] }
+    let r = Rect {}
+    if Win.client_rect(p.hwnd, mut r) == 0 || r.right <= 0 || r.bottom <= 0 { return }
+    let w = imin(r.right, r.bottom * 4 / 3)
+    let h = imin(r.bottom, r.right * 3 / 4)
+    let x = (r.right - w) / 2
+    let y = (r.bottom - h) / 2
+    let dc = Win.get_dc(p.hwnd)
+    if dc == 0 { return }
+    let _ = Win.stretch_mode(dc, 3)
+    let _ = Win.stretch_bits(dc, x, y, w, h, 0, 0, SCREENWIDTH, SCREENHEIGHT, p.pixels[0..], BitmapInfo { width: SCREENWIDTH, height: -SCREENHEIGHT }, 0, 0xcc0020)
+    if x > 0 {
+        let _ = Win.pat_blt(dc, 0, 0, x, r.bottom, 0x42)
+        let _ = Win.pat_blt(dc, x + w, 0, r.right - x - w, r.bottom, 0x42)
+    }
+    if y > 0 {
+        let _ = Win.pat_blt(dc, 0, 0, r.right, y, 0x42)
+        let _ = Win.pat_blt(dc, 0, y + h, r.right, r.bottom - y - h, 0x42)
+    }
+    let _ = Win.release_dc(p.hwnd, dc)
+}
+
+// Input.
+
+/// Turn a Windows virtual key into the original's key code, or 0.
+priv fn key_from_vk(vk: i32) -> i32 {
+    if vk >= 0x41 && vk <= 0x5a { return vk + 32 }
+    if vk >= 0x30 && vk <= 0x39 { return vk }
+    if vk >= 0x60 && vk <= 0x69 { return vk - 0x60 + 48 }
+    if vk >= 0x70 && vk <= 0x79 { return vk - 0x70 + KEY_F1 }
+    match vk {
+        0x25 => KEY_LEFTARROW
+        0x26 => KEY_UPARROW
+        0x27 => KEY_RIGHTARROW
+        0x28 => KEY_DOWNARROW
+        0x0d => KEY_ENTER
+        0x1b => KEY_ESCAPE
+        0x09 => KEY_TAB
+        0x08 => KEY_BACKSPACE
+        0x10 => KEY_SHIFT
+        0x11 => KEY_CTRL
+        0x12 => KEY_ALT
+        0x13 => KEY_PAUSE
+        0x20 => 32
+        0x7a => KEY_F11
+        0xbd | 0x6d => '-'
+        0xbb | 0x6b => '='
+        0xbc => ','
+        0xbe => '.'
+        0xbf => '/'
+        0xba => ';'
+        0xde => 39
+        _ => 0
+    }
+}
+
+/// Menus want repeats of a held key only for these.
+priv fn repeats(key: i32) -> bool { key >= KEY_LEFTARROW && key <= KEY_DOWNARROW || key == KEY_BACKSPACE }
+
+priv fn handle_message(mut g: Game, mut p: Platform, m: Msg) needs { Win } {
+    let vk = (m.wparam & 0xffff).to_i32()
+    match m.message {
+        0x100 | 0x104 => {
+            let again = (m.lparam & 0x40000000) != 0
+            if m.message == 0x104 && vk == 0x73 { let _ = Win.dispatch_message(m); return }
+            if m.message == 0x104 && vk == 0x0d {
+                if !again { toggle_fullscreen(mut p) }
+                return
+            }
+            let key = key_from_vk(vk)
+            if !again || (g.menuactive && repeats(key)) { key_event(mut g, key, true) }
+        }
+        0x101 | 0x105 => key_event(mut g, key_from_vk(vk), false)
+        // Characters and the Alt key's menu are not wanted.
+        0x102 | 0x106 => {}
+        0x201 | 0x203 => { p.buttons |= 1 }
+        0x202 => { p.buttons &= ~1 }
+        0x204 | 0x206 => { p.buttons |= 2 }
+        0x205 => { p.buttons &= ~2 }
+        0x20a => { p.wheel = if (m.wparam & 0x80000000) != 0 { -1 } else { 1 } }
+        _ => { let _ = Win.dispatch_message(m) }
+    }
+}
+
+priv fn window_center(p: Platform) -> WinPoint needs { Win } {
+    let r = Rect {}
+    let _ = Win.client_rect(p.hwnd, mut r)
+    let c = WinPoint { x: r.right / 2, y: r.bottom / 2 }
+    let _ = Win.client_to_screen(p.hwnd, mut c)
+    c
+}
+
+/// Take or give back the mouse, and collect how far it moved.
+priv fn track_mouse(mut g: Game, mut p: Platform) needs { Win } {
+    let front = Win.foreground() == p.hwnd
+    let want = front && g.gamestate == GS_LEVEL && !g.menuactive && !g.paused && !g.demoplayback && g.menu.message == ""
+    if want != p.captured {
+        p.captured = want
+        let _ = Win.show_cursor(b2i(!want))
+        if want {
+            let c = window_center(p)
+            let _ = Win.set_cursor_pos(c.x, c.y)
+            return
+        }
+    }
+    if !front && (p.buttons != 0 || g.input.buttons != 0) { p.buttons = 0 }
+    if !p.captured { return }
+    let c = window_center(p)
+    let at = WinPoint {}
+    if Win.cursor_pos(mut at) == 0 { return }
+    if at.x != c.x || at.y != c.y {
+        p.dx += at.x - c.x
+        let _ = Win.set_cursor_pos(c.x, c.y)
+    }
+}
+
+/// Handle everything that happened since the last call. False once the window is closed.
+priv fn pump(mut g: Game, mut p: Platform, mut front: bool) -> bool needs { Win } {
+    let m = Msg {}
+    while Win.peek_message(mut m, 0, 0, 0, 1) != 0 {
+        if m.message == 0x12 { return false }
+        handle_message(mut g, mut p, m)
+        m = Msg {}
+    }
+    if Win.is_window(p.hwnd) == 0 { return false }
+    let is_front = Win.foreground() == p.hwnd
+    // Key releases go elsewhere while another window is in front.
+    if front && !is_front { input_clear(mut g) }
+    front = is_front
+    track_mouse(mut g, mut p)
+    true
+}
+
+// Sound card.
+
+priv fn open_audio(mut p: Platform) needs { Win } {
+    let format = WaveFormat { rate: MIXRATE.to_u32(), bytespersec: (MIXRATE * 4).to_u32() }
+    let handle: u64 = 0
+    if Win.wave_open(mut handle, 0xffffffff, format, 0, 0, 0) != 0 { return }
+    p.wave = handle
+    let bytes = (BUFFERSAMPLES * 4).to_u64()
+    for _i in 0..BUFFERS {
+        let header = keep_memory(HEADERSIZE + bytes)
+        // A WAVEHDR starts with the address and the size of the samples.
+        let raw: Vec<u8> = []
+        for k in 0..8u32 { raw.push((((header + HEADERSIZE) >> (k * 8)) & 255).to_u8()) }
+        for k in 0..4u32 { raw.push(((bytes >> (k * 8)) & 255).to_u8()) }
+        Win.copy_to(header, raw[0..], raw.len())
+        let _ = Win.wave_prepare(handle, header, HEADERSIZE.to_u32())
+        p.headers.push(header)
+    }
+}
+
+/// Refill the buffers the sound card has finished with.
+priv fn feed_audio(mut g: Game, mut p: Platform) needs { Win } {
+    for header in p.headers {
+        let flags: Vec<u8> = [0, 0, 0, 0]
+        let _ = Win.copy_from(mut flags[0..], header + 24, 4)
+        if (flags[0] & 16) != 0 { continue }
+        let pcm: Vec<u8> = []
+        mix_audio(mut g, mut pcm, BUFFERSAMPLES)
+        Win.copy_to(header + HEADERSIZE, pcm[0..], pcm.len())
+        let _ = Win.wave_write(p.wave, header, HEADERSIZE.to_u32())
+    }
+}
+
+// Finding the WAD.
+
+priv const WADNAMES: [str; 10] = ["doom2.wad", "doom.wad", "doomu.wad", "plutonia.wad", "tnt.wad", "doom1.wad", "doom2f.wad", "freedoom2.wad", "freedoom1.wad", "freedm.wad"]
+
+/// Folder of the program, where the WAD, settings and saved games live.
+priv fn home_dir() -> str needs { Win } {
+    let buf: Vec<u16> = Vec.filled(4096, 0)
+    let n = Win.module_file_name(0, mut buf[0..], 4096)
+    let path = narrow(buf[0..n.to_u64()])
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '\\' || path.byte(i) == '/' { cut = i } }
+    path[0..cut].clone()
+}
+
+/// Ask for a WAD with the usual Open window. Empty when cancelled.
+priv fn ask_for_wad(hwnd: u64, dir: str) -> str needs { Win } {
+    let buf = keep_memory(8192)
+    let ofn = OpenFileName {
+        owner: hwnd,
+        filter: keep_wide("Doom WAD files (*.wad)\0*.wad\0All files\0*.*\0"),
+        file: buf,
+        maxfile: 4096,
+        initialdir: keep_wide(dir),
+        title: keep_wide("Choose your Doom WAD (DOOM.WAD, DOOM2.WAD or DOOM1.WAD)"),
+        flags: 0x81808,
+    }
+    if Win.open_file_name(ofn) == 0 { return "" }
+    let raw: Vec<u8> = Vec.filled(8192, 0)
+    let _ = Win.copy_from(mut raw[0..], buf, 8192)
+    let w: Vec<u16> = []
+    for i in 0..4096u64 { w.push(raw[i * 2].to_u16() | (raw[i * 2 + 1].to_u16() << 8)) }
+    narrow(w[0..])
+}
+
+priv fn read_wads(paths: Vec<str>) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Vec<u8>> = []
+    for w in paths { out.push(std.sys.Fs.read(w)?) }
+    out
+}
+
+/// Start the game with some WADs, or say why it can't.
+priv fn try_wads(hwnd: u64, paths: Vec<str>) -> Option<Game> needs { Win, std.sys.Fs } {
+    try { .Some(game_new(read_wads(paths)?)?) } catch {
+        BadWad { why } => { show_error(hwnd, "${paths[0]}\n\n$why"); .None }
+        std.sys.IoError { .. } => { show_error(hwnd, "Can't read ${paths[0]}"); .None }
+    }
+}
+
+priv fn find_game(hwnd: u64, dir: str, args: Vec<str>, mut config: Config) -> Option<Game> needs { Win, std.sys.Fs } {
+    let main: str = ""
+    let extra: Vec<str> = []
+    for a in args {
+        if a.len() == 0 || a.byte(0) == '-' { continue }
+        if main == "" { main = a.clone() } else { extra.push(a.clone()) }
+    }
+    if main == "" {
+        for n in WADNAMES {
+            let path = "$dir\\$n"
+            if std.sys.Fs.exists(path) ?? false { main = path; break }
+        }
+    }
+    if main == "" && config.wad != "" && (std.sys.Fs.exists(config.wad) ?? false) { main = config.wad.clone() }
+    loop {
+        if main == "" {
+            main = ask_for_wad(hwnd, dir)
+            if main == "" { return .None }
+        }
+        let paths: Vec<str> = [main.clone()]
+        for e in extra { paths.push(e.clone()) }
+        let g = try_wads(hwnd, paths)
+        if g is .Some(_) {
+            config.wad = main.clone()
+            return g
+        }
+        main = ""
+    }
+}
+
+// The main loop.
+
+priv fn run_tics(mut g: Game, mut p: Platform, dir: str, count: i64) needs { Win, std.sys.Fs } {
+    for _i in 0..count {
+        mouse_event(mut g, p.dx, p.buttons, p.wheel)
+        p.dx = 0
+        p.wheel = 0
+        run_tic(mut g)
+        run_files(mut g, dir)
+        if g.quit { return }
+        sound_update(mut g)
+    }
+}
+
+priv fn main_loop(mut g: Game, mut p: Platform, dir: str) needs { Win, std.sys.Fs } {
+    let front = true
+    let start = now(p)
+    let done: i64 = 0
+    while !g.quit {
+        if !pump(mut g, mut p, mut front) { return }
+        feed_audio(mut g, mut p)
+        let due = (now(p) - start) * TICRATE / 1000000 - done
+        if due <= 0 { Win.sleep(1); continue }
+        done += due
+        // After a stall, skip the lost time instead of racing through it.
+        let steps = if due > 4 { 1 } else { due }
+        if g.rend.wiping {
+            wipe_step(mut g, steps.to_i32())
+            menu_drawer(mut g)
+        } else {
+            run_tics(mut g, mut p, dir, steps)
+            if g.quit { return }
+            if draw_frame(mut g) { wipe_start(mut g); wipe_step(mut g, 1) }
+        }
+        present(mut p, g)
+    }
+}
+
+/// Let the last sound finish, as the original did on the way out.
+priv fn finish_sounds(mut g: Game, mut p: Platform) needs { Win } {
+    stop_music(mut g)
+    let start = now(p)
+    while now(p) - start < 1500000 {
+        feed_audio(mut g, mut p)
+        Win.sleep(2)
+    }
+}
+
+pub fn run_windows(args: Vec<str>) needs { Win, std.sys.Fs } {
+    let _ = Win.dpi_aware()
+    let _ = Win.time_begin(1)
+    let p = Platform { old: Rect {}, pixels: Vec.filled(64000, 0), colors: Vec.filled(256, 0) }
+    let _ = Win.frequency(mut p.freq)
+    let dir = home_dir()
+    let config = read_config(dir)
+    if !open_window(mut p) { show_error(0, "Can't open a window."); return }
+    if find_game(p.hwnd, dir, args, mut config) is .Some(found) {
+        let g = found
+        use_config(mut g, config)
+        read_slots(mut g, dir)
+        open_audio(mut p)
+        if config.fullscreen { toggle_fullscreen(mut p) }
+        start_title(mut g)
+        main_loop(mut g, mut p, dir)
+        keep_config(g, mut config)
+        config.fullscreen = p.fullscreen
+        write_config(dir, config)
+        if g.quit { finish_sounds(mut g, mut p) }
+        if p.wave != 0 { let _ = Win.wave_reset(p.wave) }
+    }
+    let _ = Win.destroy_window(p.hwnd)
+}

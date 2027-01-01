@@ -1,0 +1,267 @@
+/// The status bar, palette flashes and cheat codes (st_stuff, st_lib, m_cheat).
+namespace doom
+
+pub struct StatusBar {
+    oldhealth: i32 = -1
+    oldweapons: [i32; 9]
+    facecount: i32 = 0
+    faceindex: i32 = 0
+    priority: i32 = 0
+    lastattackdown: i32 = -1
+    random: i32 = 0
+    paincalc: i32 = 0
+    painhealth: i32 = -1
+    /// The last keys typed, newest last, for cheat codes.
+    typed: str = "                    "
+}
+
+pub fn st_new() -> StatusBar { StatusBar { oldweapons: [0; 9] } }
+
+pub fn st_start(mut g: Game) {
+    g.st.faceindex = 0
+    g.st.oldhealth = -1
+    g.st.oldweapons = g.players[ix(g.consoleplayer)].weaponowned
+}
+
+priv fn pain_offset(mut g: Game, health0: i32) -> i32 {
+    let health = imin(health0, 100)
+    if health != g.st.painhealth {
+        g.st.paincalc = 8 * (((100 - health) * 5) / 101)
+        g.st.painhealth = health
+    }
+    g.st.paincalc
+}
+
+priv fn set_face(mut g: Game, priority: i32, count: i32, index: i32) {
+    g.st.priority = priority
+    g.st.facecount = count
+    g.st.faceindex = index
+}
+
+/// The face looks toward whoever hurt the player.
+@overflow(wrap)
+priv fn attacked_face(g: Game, p: Player) -> i32 {
+    let me = g.mobjs[ix(p.mo)]
+    let at = g.mobjs[ix(p.attacker)]
+    let bad = point_to_angle2(me.x, me.y, at.x, at.y)
+    let diff = if bad > me.angle { bad - me.angle } else { me.angle - bad }
+    let right = if bad > me.angle { diff > ANG180 } else { diff <= ANG180 }
+    if diff < ANG45 { 7 } else if right { 3 } else { 4 }
+}
+
+priv fn update_face(mut g: Game) {
+    let p = g.players[ix(g.consoleplayer)]
+    if g.st.priority < 10 && p.health == 0 { set_face(mut g, 9, 1, 41) }
+    if g.st.priority < 9 && p.bonuscount != 0 && g.st.oldweapons != p.weaponowned {
+        g.st.oldweapons = p.weaponowned
+        let o = pain_offset(mut g, p.health)
+        set_face(mut g, 8, 70, o + 6)
+    }
+    let ouch = p.health - g.st.oldhealth > 20
+    if g.st.priority < 8 && p.damagecount != 0 && p.attacker >= 0 && p.attacker != p.mo {
+        let o = pain_offset(mut g, p.health)
+        set_face(mut g, 7, 35, o + (if ouch { 5 } else { attacked_face(g, p) }))
+    }
+    if g.st.priority < 7 && p.damagecount != 0 {
+        let o = pain_offset(mut g, p.health)
+        set_face(mut g, if ouch { 7 } else { 6 }, 35, o + (if ouch { 5 } else { 7 }))
+    }
+    if g.st.priority < 6 {
+        if !p.attackdown {
+            g.st.lastattackdown = -1
+        } else if g.st.lastattackdown == -1 {
+            g.st.lastattackdown = 70
+        } else {
+            g.st.lastattackdown -= 1
+            if g.st.lastattackdown == 0 {
+                let o = pain_offset(mut g, p.health)
+                set_face(mut g, 5, 1, o + 7)
+                g.st.lastattackdown = 1
+            }
+        }
+    }
+    if g.st.priority < 5 && ((p.cheats & CF_GODMODE) != 0 || p.powers[0] != 0) { set_face(mut g, 4, 1, 40) }
+    if g.st.facecount == 0 {
+        let o = pain_offset(mut g, p.health)
+        set_face(mut g, 0, 17, o + g.st.random % 3)
+    }
+    g.st.facecount -= 1
+}
+
+pub fn st_ticker(mut g: Game) {
+    g.st.random = m_random(mut g)
+    update_face(mut g)
+    g.st.oldhealth = g.players[ix(g.consoleplayer)].health
+}
+
+/// Which of the 14 PLAYPAL palettes the player's condition calls for.
+pub fn player_palette(g: Game) -> i32 {
+    let p = g.players[ix(g.consoleplayer)]
+    let cnt = p.damagecount
+    if p.powers[ix(PW_STRENGTH)] != 0 { cnt = imax(cnt, 12 - (p.powers[ix(PW_STRENGTH)] >> 6)) }
+    if cnt != 0 { return imin((cnt + 7) >> 3, 7) + 1 }
+    if p.bonuscount != 0 { return imin((p.bonuscount + 7) >> 3, 3) + 9 }
+    let suit = p.powers[ix(PW_IRONFEET)]
+    if suit > 128 || (suit & 8) != 0 { 13 } else { 0 }
+}
+
+/// Draw a right-aligned number of at most `width` digits.
+priv fn draw_num(mut g: Game, x0: i32, y: i32, value: i32, width: i32, prefix: str) {
+    let n = value
+    let neg = n < 0
+    if neg {
+        if width == 2 { n = imax(n, -9) } else if width == 3 { n = imax(n, -99) }
+        n = 0 - n
+    }
+    let w = patch_width(g, check_num(g.wad, "${prefix}0"))
+    let x = x0
+    if n == 0 { draw_patch(mut g, x - w, y, "${prefix}0") }
+    let left = width
+    while n != 0 && left > 0 {
+        x -= w
+        draw_patch(mut g, x, y, "$prefix${n % 10}")
+        n /= 10
+        left -= 1
+    }
+    if neg { draw_patch(mut g, x - 8, y, "STTMINUS") }
+}
+
+priv fn face_name(i: i32) -> str {
+    if i == 40 { return "STFGOD0" }
+    if i == 41 { return "STFDEAD0" }
+    let pain = i / 8
+    match i % 8 {
+        3 => "STFTR${pain}0"
+        4 => "STFTL${pain}0"
+        5 => "STFOUCH$pain"
+        6 => "STFEVL$pain"
+        7 => "STFKILL$pain"
+        _ => "STFST$pain${i % 8}"
+    }
+}
+
+pub fn st_drawer(mut g: Game) {
+    let p = g.players[ix(g.consoleplayer)]
+    draw_patch(mut g, 0, 168, "STBAR")
+    draw_patch(mut g, 104, 168, "STARMS")
+    let am = WEAPONINFO[ix(p.readyweapon)].ammo
+    if am != AM_NOAMMO { draw_num(mut g, 44, 171, p.ammo[ix(am)], 3, "STTNUM") }
+    let rows: [i32; 4] = [173, 179, 191, 185]
+    for i in 0..4u64 {
+        draw_num(mut g, 288, rows[i], p.ammo[i], 3, "STYSNUM")
+        draw_num(mut g, 314, rows[i], p.maxammo[i], 3, "STYSNUM")
+    }
+    draw_patch(mut g, 90, 171, "STTPRCNT")
+    draw_num(mut g, 90, 171, p.health, 3, "STTNUM")
+    draw_patch(mut g, 221, 171, "STTPRCNT")
+    draw_num(mut g, 221, 171, p.armorpoints, 3, "STTNUM")
+    for i in 0..6i32 {
+        let owned = p.weaponowned[ix(i + 1)] != 0
+        draw_patch(mut g, 111 + (i % 3) * 12, 172 + (i / 3) * 10, if owned { "STYSNUM${i + 2}" } else { "STGNUM${i + 2}" })
+    }
+    // The original loads this once at startup, so it is always the first player's colour.
+    if g.netgame { draw_patch(mut g, 143, 168, "STFB0") }
+    draw_patch(mut g, 143, 168, face_name(g.st.faceindex))
+    for i in 0..3i32 {
+        let k = if p.cards[ix(i + 3)] != 0 { i + 3 } else if p.cards[ix(i)] != 0 { i } else { -1 }
+        if k >= 0 { draw_patch(mut g, 239, 171 + i * 10, "STKEYS$k") }
+    }
+}
+
+// Cheat codes.
+
+priv fn cheat_arsenal(mut g: Game, keys: bool) {
+    let i = ix(g.consoleplayer)
+    g.players[i].armorpoints = 200
+    g.players[i].armortype = 2
+    g.players[i].weaponowned = [1; 9]
+    g.players[i].ammo = g.players[i].maxammo
+    if keys { g.players[i].cards = [1; 6] }
+    g.message = if keys { TXT_STSTR_KFAADDED } else { TXT_STSTR_FAADDED }
+}
+
+priv fn cheat_power(mut g: Game, k: i32) {
+    let p = g.consoleplayer
+    let i = ix(p)
+    if g.players[i].powers[ix(k)] == 0 {
+        let _ = give_power(mut g, p, k)
+    } else {
+        g.players[i].powers[ix(k)] = if k == PW_STRENGTH { 0 } else { 1 }
+    }
+    g.message = TXT_STSTR_BEHOLDX
+}
+
+priv fn cheat_music(mut g: Game, a: i32, b: i32) {
+    let commercial = g.gamemode == MODE_COMMERCIAL
+    let n = if commercial { a * 10 + b - 1 } else { (a - 1) * 9 + b - 1 }
+    let ok = n >= 0 && n < (if commercial { 32 } else { 27 }) && (commercial || (a >= 1 && b >= 1))
+    g.message = if ok { TXT_STSTR_MUS } else { TXT_STSTR_NOMUS }
+    if ok { change_music(mut g, (if commercial { MUS_RUNNIN } else { MUS_E1M1 }) + n, true) }
+}
+
+priv fn cheat_warp(mut g: Game, a: i32, b: i32) {
+    let commercial = g.gamemode == MODE_COMMERCIAL
+    let episode = if commercial { 1 } else { a }
+    let map = if commercial { a * 10 + b } else { b }
+    if episode < 1 || map < 1 || check_num(g.wad, map_name(g.gamemode, episode, map)) < 0 { return }
+    g.message = TXT_STSTR_CLEV
+    deferred_new(mut g, g.gameskill, episode, map)
+}
+
+/// Feed a typed key to the cheat matcher.
+pub fn cheat_key(mut g: Game, key: i32) {
+    if key < 33 || key > 126 { return }
+    g.st.typed = "${g.st.typed[1..20]}${char_of(key)}"
+    let t = g.st.typed.clone()
+    let i = ix(g.consoleplayer)
+    let mo = ix(g.players[i].mo)
+    let a = t.byte(18).to_i32() - 48
+    let b = t.byte(19).to_i32() - 48
+    let digits = a >= 0 && a <= 9 && b >= 0 && b <= 9
+    if digits && t[12..18] == "idclev" { cheat_warp(mut g, a, b); return }
+    if digits && t[13..18] == "idmus" { cheat_music(mut g, a, b); return }
+    if t[15..20] == "iddqd" {
+        g.players[i].cheats ^= CF_GODMODE
+        let on = (g.players[i].cheats & CF_GODMODE) != 0
+        if on {
+            g.mobjs[mo].health = 100
+            g.players[i].health = 100
+        }
+        g.message = if on { TXT_STSTR_DQDON } else { TXT_STSTR_DQDOFF }
+    } else if t[15..20] == "idkfa" {
+        cheat_arsenal(mut g, true)
+    } else if t[16..20] == "idfa" {
+        cheat_arsenal(mut g, false)
+    } else if t[14..20] == "idclip" || t[9..20] == "idspispopd" {
+        g.players[i].cheats ^= CF_NOCLIP
+        g.message = if (g.players[i].cheats & CF_NOCLIP) != 0 { TXT_STSTR_NCON } else { TXT_STSTR_NCOFF }
+    } else if t[10..20] == "idchoppers" {
+        g.players[i].weaponowned[ix(WP_CHAINSAW)] = 1
+        g.players[i].powers[0] = 1
+        g.message = TXT_STSTR_CHOPPERS
+    } else if t[13..20] == "idmypos" {
+        let m = g.mobjs[mo]
+        g.message = "ang=0x${hex8(m.angle)};x,y=(0x${hex8(m.x.to_u32())},0x${hex8(m.y.to_u32())})"
+    } else if t[12..20] == "idbehold" {
+        g.message = TXT_STSTR_BEHOLD
+    } else if t[11..19] == "idbehold" {
+        match t.byte(19) {
+            'v' => cheat_power(mut g, PW_INVULNERABILITY)
+            's' => cheat_power(mut g, PW_STRENGTH)
+            'i' => cheat_power(mut g, PW_INVISIBILITY)
+            'r' => cheat_power(mut g, PW_IRONFEET)
+            'a' => cheat_power(mut g, PW_ALLMAP)
+            'l' => cheat_power(mut g, PW_INFRARED)
+            _ => {}
+        }
+    } else if g.automapactive && t[17..20] == "ddt" && t[16..20] == "iddt" {
+        g.am.cheating = (g.am.cheating + 1) % 3
+    }
+}
+
+/// A printable ASCII character as text.
+pub fn char_of(key: i32) -> str {
+    let all: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    if key < 32 || key > 126 { return "" }
+    all[ix(key - 32)..ix(key - 31)].clone()
+}

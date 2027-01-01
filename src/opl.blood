@@ -1,0 +1,220 @@
+/// The Yamaha YM3812 (OPL2) FM chip, after the Nuked OPL3 emulator by Alexey Khokholov.
+/// Rhythm mode is left out, because the DMX driver never turns it on.
+namespace doom
+
+/// Samples the chip makes per second.
+pub const OPLRATE: i32 = 49716
+
+priv const EG_ATTACK: i32 = 0
+priv const EG_DECAY: i32 = 1
+priv const EG_SUSTAIN: i32 = 2
+priv const EG_RELEASE: i32 = 3
+
+priv const MULTIPLIER: [u32; 16] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30]
+priv const KSLROM: [i32; 16] = [0, 32, 40, 45, 48, 51, 53, 55, 56, 58, 59, 60, 61, 62, 63, 64]
+priv const KSLSHIFT: [i32; 4] = [8, 1, 2, 0]
+priv const INCSTEP: [i32; 16] = [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 1, 1, 1, 0]
+/// Register offset to operator, -1 where there is none.
+priv const OPERATOR: [i32; 32] = [0, 1, 2, 3, 4, 5, -1, -1, 6, 7, 8, 9, 10, 11, -1, -1, 12, 13, 14, 15, 16, 17, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+
+@derive(Copy)
+priv struct Operator {
+    out: i32 = 0
+    prev: i32 = 0
+    /// Envelope level, 0 loudest to 0x1ff silent.
+    level: i32 = 0x1ff
+    stage: i32 = EG_RELEASE
+    phase: u32 = 0
+    key: bool = false
+    ksl: i32 = 0
+    trem: bool = false
+    vib: bool = false
+    hold: bool = false
+    ksr: bool = false
+    mult: i32 = 0
+    kslreg: i32 = 0
+    total: i32 = 0
+    ar: i32 = 0
+    dr: i32 = 0
+    sl: i32 = 0
+    rr: i32 = 0
+    wave: i32 = 0
+}
+
+@derive(Copy)
+priv struct FmChannel { fnum: i32 = 0, block: i32 = 0, ksv: i32 = 0, fb: i32 = 0, additive: bool = false }
+
+pub struct Opl {
+    ops: [Operator; 18]
+    chans: [FmChannel; 9]
+    timer: u32 = 0
+    tremolopos: i32 = 0
+    tremolo: i32 = 0
+    vibpos: i32 = 0
+    egtimer: u64 = 0
+    egadd: i32 = 0
+    egodd: bool = false
+    split: i32 = 0
+}
+
+pub fn opl_new() -> Opl { Opl { ops: [Operator {}; 18], chans: [FmChannel {}; 9] } }
+
+/// Write one chip register.
+pub fn opl_write(mut o: Opl, reg: i32, v: i32) {
+    let op = OPERATOR[ix(reg & 31)]
+    let c = ix(reg & 15)
+    match reg & 0xe0 {
+        0x00 => if reg == 8 { o.split = (v >> 6) & 1 }
+        0x20 => if op >= 0 {
+            let i = ix(op)
+            o.ops[i].trem = (v & 0x80) != 0
+            o.ops[i].vib = (v & 0x40) != 0
+            o.ops[i].hold = (v & 0x20) != 0
+            o.ops[i].ksr = (v & 0x10) != 0
+            o.ops[i].mult = v & 15
+        }
+        0x40 => if op >= 0 {
+            o.ops[ix(op)].kslreg = (v >> 6) & 3
+            o.ops[ix(op)].total = v & 63
+            update_ksl(mut o, op)
+        }
+        0x60 => if op >= 0 {
+            o.ops[ix(op)].ar = (v >> 4) & 15
+            o.ops[ix(op)].dr = v & 15
+        }
+        0x80 => if op >= 0 {
+            let sl = (v >> 4) & 15
+            o.ops[ix(op)].sl = if sl == 15 { 31 } else { sl }
+            o.ops[ix(op)].rr = v & 15
+        }
+        0xa0 => if c < 9 {
+            if (reg & 0x10) == 0 {
+                o.chans[c].fnum = (o.chans[c].fnum & 0x300) | v
+            } else {
+                o.chans[c].fnum = (o.chans[c].fnum & 0xff) | ((v & 3) << 8)
+                o.chans[c].block = (v >> 2) & 7
+            }
+            o.chans[c].ksv = (o.chans[c].block << 1) | ((o.chans[c].fnum >> (9 - o.split)) & 1)
+            let first = first_op(c.to_i32())
+            for i in [first, first + 3] {
+                update_ksl(mut o, i)
+                if (reg & 0x10) != 0 { o.ops[ix(i)].key = (v & 0x20) != 0 }
+            }
+        }
+        0xc0 => if c < 9 && (reg & 0x10) == 0 {
+            o.chans[c].fb = (v >> 1) & 7
+            o.chans[c].additive = (v & 1) != 0
+        }
+        _ => if op >= 0 { o.ops[ix(op)].wave = v & 3 }
+    }
+}
+
+/// The modulator of a channel; its carrier is three operators later.
+@inline
+priv fn first_op(c: i32) -> i32 { c / 3 * 6 + c % 3 }
+
+@inline
+priv fn channel_of(op: i32) -> u64 { ix(op / 6 * 3 + op % 3) }
+
+priv fn update_ksl(mut o: Opl, op: i32) {
+    let c = o.chans[channel_of(op)]
+    o.ops[ix(op)].ksl = imax((KSLROM[ix(c.fnum >> 6)] << 2) - ((8 - c.block) << 5), 0)
+}
+
+/// How far an envelope moves this sample, as a shift; 0 is not at all.
+priv fn envelope_shift(o: Opl, ksv: i32, ksr: bool, reg: i32) -> (i32, i32) {
+    let rate = (ksv >> (if ksr { 0 } else { 2 })) + (reg << 2)
+    let hi = imin(rate >> 2, 15)
+    let lo = rate & 3
+    if reg == 0 { return (0, hi) }
+    if hi < 12 {
+        if !o.egodd { return (0, hi) }
+        return (match hi + o.egadd {
+            12 => 1
+            13 => lo >> 1
+            14 => lo & 1
+            _ => 0
+        }, hi)
+    }
+    let shift = (hi & 3) + INCSTEP[ix(lo * 4 + (o.timer & 3).to_i32())]
+    (if shift > 3 { 3 } else if shift == 0 { b2i(o.egodd) } else { shift }, hi)
+}
+
+/// Run one operator for one sample. `input` is the phase modulation; feedback uses itself.
+@overflow(wrap)
+priv fn run_operator(mut o: Opl, i: u64, ch: FmChannel, input: i32) {
+    let s = o.ops[i]
+    let env = s.level + (s.total << 2) + (s.ksl >> KSLSHIFT[ix(s.kslreg)]) + (if s.trem { o.tremolo } else { 0 })
+    // Envelope.
+    let reset = s.key && s.stage == EG_RELEASE
+    let reg = if reset || s.stage == EG_ATTACK { s.ar } else if s.stage == EG_DECAY { s.dr } else if s.stage == EG_SUSTAIN && s.hold { 0 } else { s.rr }
+    let (shift, hi) = envelope_shift(o, ch.ksv, s.ksr, reg)
+    let off = (s.level & 0x1f8) == 0x1f8
+    let level = if reset && hi == 15 { 0 } else if s.stage != EG_ATTACK && !reset && off { 0x1ff } else { s.level }
+    let fall = if !off && !reset && shift > 0 { 1 << (shift - 1) } else { 0 }
+    if s.stage == EG_ATTACK {
+        if s.level == 0 { s.stage = EG_DECAY } else if s.key && shift > 0 && hi != 15 { level += (~s.level << shift) >> 4 }
+    } else if s.stage == EG_DECAY && (s.level >> 4) == s.sl {
+        s.stage = EG_SUSTAIN
+    } else {
+        level += fall
+    }
+    s.level = level & 0x1ff
+    if reset { s.stage = EG_ATTACK }
+    if !s.key { s.stage = EG_RELEASE }
+    // Phase.
+    let fnum = ch.fnum
+    if s.vib && (o.vibpos & 3) != 0 {
+        let range = ((fnum >> 7) & 7) >> ((o.vibpos & 1) + 1)
+        fnum += if (o.vibpos & 4) != 0 { -range } else { range }
+    }
+    let phase = ((s.phase >> 9) & 0xffff).to_i32() + input
+    if reset { s.phase = 0 }
+    s.phase += ((((fnum & 0xffff) << ch.block) >> 1).to_u32() * MULTIPLIER[ix(s.mult)]) >> 1
+    s.out = waveform(s.wave, phase & 0x3ff, env)
+    o.ops[i] = s
+}
+
+priv fn waveform(wave: i32, phase: i32, env: i32) -> i32 {
+    let half = (phase & 0x200) != 0
+    let quarter = (phase & 0x100) != 0
+    let silent = (wave == 1 && half) || (wave == 3 && quarter)
+    let at = if quarter { (phase & 0xff) ^ 0xff } else { phase & 0xff }
+    let level = imin((if silent { 0x1000 } else { LOGSIN[ix(at)].to_i32() }) + (env << 3), 0x1fff)
+    let v = (EXPROM[ix(level & 0xff)].to_i32() << 1) >> (level >> 8)
+    if wave == 0 && half { ~v } else { v }
+}
+
+/// Make the next mono sample.
+@overflow(wrap)
+pub fn opl_sample(mut o: Opl) -> i32 {
+    let mixed: i32 = 0
+    for i in 0..18u64 {
+        // The chip adds up its channels before the last three carriers have run.
+        if i == 15 {
+            for c in 0..9i32 {
+                let f = ix(first_op(c))
+                mixed += o.ops[f + 3].out
+                if o.chans[ix(c)].additive { mixed += o.ops[f].out }
+            }
+        }
+        let c = o.chans[channel_of(i.to_i32())]
+        let s = o.ops[i]
+        o.ops[i].prev = s.out
+        let input: i32 = if i % 6 < 3 { if c.fb != 0 { (s.prev + s.out) >> (9 - c.fb) } else { 0 } } else if c.additive { 0 } else { o.ops[i - 3].out }
+        run_operator(mut o, i, c, input)
+    }
+    if (o.timer & 0x3f) == 0x3f { o.tremolopos = (o.tremolopos + 1) % 210 }
+    o.tremolo = (if o.tremolopos < 105 { o.tremolopos } else { 210 - o.tremolopos }) >> 4
+    if (o.timer & 0x3ff) == 0x3ff { o.vibpos = (o.vibpos + 1) & 7 }
+    o.timer += 1
+    o.egadd = 0
+    if o.egtimer != 0 {
+        let shift: i32 = 0
+        while shift < 13 && ((o.egtimer >> shift.to_u32()) & 1) == 0 { shift += 1 }
+        o.egadd = if shift > 12 { 0 } else { shift + 1 }
+    }
+    if o.egodd { o.egtimer += 1 }
+    o.egodd = !o.egodd
+    imax(imin(mixed, 32767), -32768)
+}

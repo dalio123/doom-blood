@@ -1,0 +1,456 @@
+/// The music player: reads MUS and MIDI songs and plays them on the OPL2 chip the way the
+/// DMX library in Doom 1.9 did, after Chocolate Doom's i_oplmusic.
+namespace doom
+
+priv const EV_OFF: i32 = 0
+priv const EV_ON: i32 = 1
+priv const EV_BEND: i32 = 2
+priv const EV_CONTROL: i32 = 3
+priv const EV_PROGRAM: i32 = 4
+
+/// The channel DMX plays drums on.
+priv const PERCUSSION: i32 = 15
+priv const VOICES: i32 = 9
+/// Offset of the instruments in the GENMIDI lump, and the size of one.
+priv const GENMIDIHEADER: i32 = 8
+priv const INSTRSIZE: i32 = 36
+priv const INSTRFIXED: i32 = 1
+priv const INSTRDOUBLE: i32 = 4
+
+/// One thing that happens in a song, `at` microseconds from its start.
+@derive(Copy)
+priv struct SongEvent { at: u64, kind: i32, chan: i32, a: i32, b: i32 }
+
+@derive(Copy)
+priv struct MidiChannel { instr: i32 = 0, volume: i32 = 0, base: i32 = 100, bend: i32 = 0 }
+
+@derive(Copy)
+priv struct Voice {
+    /// Pool offset of the instrument, 0 before the first.
+    instr: i32 = 0
+    second: i32 = 0
+    /// -1 while free.
+    chan: i32 = -1
+    key: i32 = 0
+    note: i32 = 0
+    volume: i32 = 0
+    carrier: i32 = 0
+    modulator: i32 = 0
+    freq: i32 = 0
+}
+
+pub struct Music {
+    /// Volume from the menu, 0 to 15.
+    volume: i32 = 8
+    /// The song playing, 0 for none.
+    current: i32 = 0
+    paused: bool = false
+    looping: bool = false
+    events: Vec<SongEvent> = []
+    next: u64 = 0
+    /// Samples since the song started.
+    clock: u64 = 0
+    genmidi: i32 = -1
+    level: i32 = 0
+    startlevel: i32 = 0
+    chans: [MidiChannel; 16]
+    voices: [Voice; 9]
+    free: Vec<i32> = []
+    used: Vec<i32> = []
+    chip: Opl
+    /// Every register write as (sample, register, value), kept only for testing.
+    log: Vec<(u64, i32, i32)> = []
+    logging: bool = false
+}
+
+pub fn music_new() -> Music {
+    let free: Vec<i32> = []
+    for i in 0..VOICES { free.push(i) }
+    Music { chans: [MidiChannel {}; 16], voices: [Voice {}; 9], chip: opl_new(), free }
+}
+
+pub fn music_init(mut g: Game) {
+    let n = check_num(g.wad, "GENMIDI")
+    g.mus.genmidi = if n >= 0 { g.wad.lumps[ix(n)].pos + GENMIDIHEADER } else { -1 }
+    for r in 0x40..0x56i32 { reg(mut g.mus, r, 0x3f) }
+    reg(mut g.mus, 1, 0x20)
+    reg(mut g.mus, 8, 0x40)
+}
+
+priv fn reg(mut m: Music, r: i32, v: i32) {
+    if m.logging { m.log.push((m.clock, r, v)) }
+    opl_write(mut m.chip, r, v)
+}
+
+// Reading songs.
+
+/// A number stored seven bits at a time, and the offset after it.
+priv fn read_varlen(b: Vec<u8>, p0: i32) -> (i32, i32) {
+    let p = p0
+    let v: i32 = 0
+    loop {
+        let c = b[ix(p)].to_i32()
+        p += 1
+        v = ((v & 0xffffff) << 7) | (c & 127)
+        if c < 128 { return (v, p) }
+    }
+}
+
+/// The MIDI controllers behind MUS system events 10 to 14.
+priv const MUSCONTROL: [i32; 15] = [0, 0x20, 1, 7, 10, 11, 0x5b, 0x5d, 0x40, 0x43, 0x78, 0x7b, 0x7e, 0x7f, 0x79]
+
+priv fn load_mus(b: Vec<u8>, lump: Lump) -> Vec<SongEvent> {
+    let out: Vec<SongEvent> = []
+    let end = lump.pos + lump.size
+    let p = lump.pos + rdu16(b, lump.pos + 6)
+    let tics: u64 = 0
+    let velocity: [i32; 16] = [127; 16]
+    let map: [i32; 16] = [-1; 16]
+    map[15] = PERCUSSION
+    let taken: i32 = 0
+    while p < end {
+        let e = b[ix(p)].to_i32()
+        p += 1
+        let at = tics * 1000000 / 140
+        let mc = ix(e & 15)
+        if map[mc] < 0 {
+            // Like the converter in Chocolate Doom, number channels in order of first use.
+            map[mc] = taken
+            taken += 1
+            out.push(SongEvent { at, kind: EV_CONTROL, chan: map[mc], a: 0x7b, b: 0 })
+        }
+        let chan = map[mc]
+        let kind = (e >> 4) & 7
+        if kind == 6 { break }
+        if kind == 5 || kind == 7 { continue }
+        let a = b[ix(p)].to_i32()
+        p += 1
+        match kind {
+            0 => out.push(SongEvent { at, kind: EV_OFF, chan, a: a & 127, b: 0 })
+            1 => {
+                if a >= 128 {
+                    velocity[mc] = b[ix(p)].to_i32() & 127
+                    p += 1
+                }
+                out.push(SongEvent { at, kind: EV_ON, chan, a: a & 127, b: velocity[mc] })
+            }
+            2 => out.push(SongEvent { at, kind: EV_BEND, chan, a: 0, b: a >> 1 })
+            3 => if a >= 10 && a <= 14 { out.push(SongEvent { at, kind: EV_CONTROL, chan, a: MUSCONTROL[ix(a)], b: 0 }) }
+            _ => {
+                let v = imin(b[ix(p)].to_i32(), 127)
+                p += 1
+                if a == 0 { out.push(SongEvent { at, kind: EV_PROGRAM, chan, a: v, b: 0 }) } else if a < 10 { out.push(SongEvent { at, kind: EV_CONTROL, chan, a: MUSCONTROL[ix(a)], b: v }) }
+            }
+        }
+        if e >= 128 {
+            let (wait, q) = read_varlen(b, p)
+            p = q
+            tics += wait.to_u64()
+        }
+    }
+    out.push(SongEvent { at: tics * 1000000 / 140, kind: EV_CONTROL, chan: 0, a: 0, b: 0 })
+    out
+}
+
+priv fn be32(b: Vec<u8>, p: i32) -> i32 { (b[ix(p)].to_i32() & 127) << 24 | b[ix(p + 1)].to_i32() << 16 | b[ix(p + 2)].to_i32() << 8 | b[ix(p + 3)].to_i32() }
+
+@derive(Copy)
+priv struct MidiTrack { p: i32, end: i32, tick: u64, status: i32, done: bool }
+
+/// Read one MIDI event into `out`. Returns the new tempo, or 0 when it doesn't change.
+priv fn midi_event(b: Vec<u8>, mut t: MidiTrack, at: u64, mut out: Vec<SongEvent>) -> i32 {
+    let e = b[ix(t.p)].to_i32()
+    if e >= 128 { t.p += 1 } else { e = t.status }
+    if e >= 0xf0 {
+        let kind = if e == 0xff { b[ix(t.p)].to_i32() } else { 0 }
+        if e == 0xff { t.p += 1 }
+        let (len, q) = read_varlen(b, t.p)
+        t.p = q + len
+        if kind == 0x2f { t.done = true }
+        return if kind == 0x51 && len == 3 { be32(b, q - 1) & 0xffffff } else { 0 }
+    }
+    t.status = e
+    let a = b[ix(t.p)].to_i32() & 127
+    let two = (e >> 4) != 0xc && (e >> 4) != 0xd
+    let v = if two { b[ix(t.p + 1)].to_i32() & 127 } else { 0 }
+    t.p += if two { 2 } else { 1 }
+    let c = e & 15
+    let chan = if c == 9 { PERCUSSION } else if c == PERCUSSION { 9 } else { c }
+    match e >> 4 {
+        0x8 => out.push(SongEvent { at, kind: EV_OFF, chan, a, b: 0 })
+        0x9 => out.push(SongEvent { at, kind: if v == 0 { EV_OFF } else { EV_ON }, chan, a, b: v })
+        0xb => out.push(SongEvent { at, kind: EV_CONTROL, chan, a, b: v })
+        0xc => out.push(SongEvent { at, kind: EV_PROGRAM, chan, a, b: 0 })
+        0xe => out.push(SongEvent { at, kind: EV_BEND, chan, a: 0, b: v })
+        _ => {}
+    }
+    0
+}
+
+/// Read a MIDI file, merging its tracks into one list.
+priv fn load_midi(b: Vec<u8>, lump: Lump) -> Vec<SongEvent> {
+    let out: Vec<SongEvent> = []
+    let count = be32(b, lump.pos + 8) & 0xffff
+    let division = imax((be32(b, lump.pos + 10) & 0x7fff), 1).to_u64()
+    let tracks: Vec<MidiTrack> = []
+    let p = lump.pos + 14
+    for _i in 0..count {
+        if p + 8 > lump.pos + lump.size { break }
+        let (wait, q) = read_varlen(b, p + 8)
+        let end = p + 8 + be32(b, p + 4)
+        tracks.push(MidiTrack { p: q, end, tick: wait.to_u64(), status: 0, done: false })
+        p = end
+    }
+    let tempo: u64 = 500000
+    let at: u64 = 0
+    let tick: u64 = 0
+    loop {
+        let best: i32 = -1
+        for i in 0..tracks.len() {
+            if !tracks[i].done && (best < 0 || tracks[i].tick < tracks[ix(best)].tick) { best = i.to_i32() }
+        }
+        if best < 0 { break }
+        let t = tracks[ix(best)]
+        at += (t.tick - tick) * tempo / division
+        tick = t.tick
+        let changed = midi_event(b, mut t, at, mut out)
+        if changed > 0 { tempo = changed.to_u64() }
+        if t.p >= t.end { t.done = true }
+        if !t.done {
+            let (wait, q) = read_varlen(b, t.p)
+            t.p = q
+            t.tick += wait.to_u64()
+        }
+        tracks[ix(best)] = t
+    }
+    out.push(SongEvent { at, kind: EV_CONTROL, chan: 0, a: 0, b: 0 })
+    out
+}
+
+// The driver.
+
+priv fn key_off(mut m: Music, v: i32) { reg(mut m, 0xb0 + v, m.voices[ix(v)].freq >> 8) }
+
+/// Stop the voice at a position in the list of used ones.
+priv fn release_voice(mut m: Music, at: u64) {
+    let v = m.used[at]
+    key_off(mut m, v)
+    m.voices[ix(v)].chan = -1
+    m.voices[ix(v)].note = 0
+    let _ = m.used.remove(at) ?? 0
+    m.free.push(v)
+}
+
+/// Stop a channel's voices, or only those of one key.
+priv fn release_notes(mut m: Music, chan: i32, key: i32) {
+    let i: u64 = 0
+    while i < m.used.len() {
+        let v = m.voices[ix(m.used[i])]
+        if v.chan == chan && (key < 0 || v.key == key) { release_voice(mut m, i) } else { i += 1 }
+    }
+}
+
+priv fn load_operator(mut m: Music, pool: Vec<u8>, op: i32, at: i32, loudest: bool) -> i32 {
+    let level = pool[ix(at + 4)].to_i32() | (if loudest { 0x3f } else { pool[ix(at + 5)].to_i32() })
+    reg(mut m, 0x40 + op, level)
+    reg(mut m, 0x20 + op, pool[ix(at)].to_i32())
+    reg(mut m, 0x60 + op, pool[ix(at + 1)].to_i32())
+    reg(mut m, 0x80 + op, pool[ix(at + 2)].to_i32())
+    reg(mut m, 0xe0 + op, pool[ix(at + 3)].to_i32())
+    level
+}
+
+/// Register offset of a voice's modulator; the carrier is three later.
+priv fn operator_reg(v: i32) -> i32 { v / 3 * 8 + v % 3 }
+
+/// Pool offset of a voice's half of its instrument.
+priv fn voice_data(v: Voice) -> i32 { v.instr + 4 + v.second * 16 }
+
+priv fn set_voice_volume(mut m: Music, pool: Vec<u8>, i: i32, volume: i32) {
+    m.voices[ix(i)].volume = volume
+    let v = m.voices[ix(i)]
+    let d = voice_data(v)
+    let full = (VOLUMECURVE[ix(volume)] * 2 * (VOLUMECURVE[ix(m.chans[ix(v.chan)].volume)] + 1)) >> 9
+    let car = 0x3f - full
+    if car == (v.carrier & 0x3f) { return }
+    m.voices[ix(i)].carrier = car | (v.carrier & 0xc0)
+    let op = operator_reg(i)
+    reg(mut m, 0x43 + op, car | (v.carrier & 0xc0))
+    let level = pool[ix(d + 5)].to_i32()
+    if (pool[ix(d + 6)] & 1) != 0 && level != 0x3f {
+        let modulator = imax(level, car) | (v.modulator & 0xc0)
+        if modulator != v.modulator {
+            m.voices[ix(i)].modulator = modulator
+            reg(mut m, 0x40 + op, modulator | (pool[ix(d + 4)].to_i32() & 0xc0))
+        }
+    }
+}
+
+priv fn voice_frequency(m: Music, pool: Vec<u8>, v: Voice) -> i32 {
+    let note = v.note
+    if (rdu16(pool, v.instr) & INSTRFIXED) == 0 { note += rd16(pool, voice_data(v) + 14) }
+    while note < 0 { note += 12 }
+    while note > 95 { note -= 12 }
+    let i = 64 + 32 * note + m.chans[ix(v.chan)].bend
+    if v.second != 0 { i += pool[ix(v.instr + 2)].to_i32() / 2 - 64 }
+    i = imax(i, 0)
+    if i < 284 { return FREQCURVE[ix(i)] }
+    FREQCURVE[ix((i - 284) % 384 + 284)] | (imin((i - 284) / 384, 7) << 10)
+}
+
+priv fn update_frequency(mut m: Music, pool: Vec<u8>, i: i32) {
+    let f = voice_frequency(m, pool, m.voices[ix(i)])
+    if f == m.voices[ix(i)].freq { return }
+    m.voices[ix(i)].freq = f
+    reg(mut m, 0xa0 + i, f & 0xff)
+    reg(mut m, 0xb0 + i, (f >> 8) | 0x20)
+}
+
+priv fn voice_on(mut m: Music, pool: Vec<u8>, chan: i32, instr: i32, second: i32, note: i32, key: i32, volume: i32) {
+    if m.free.len() == 0 { return }
+    let i = m.free.remove(0) ?? 0
+    m.used.push(i)
+    let n = ix(i)
+    m.voices[n].chan = chan
+    m.voices[n].key = key
+    m.voices[n].note = if (rdu16(pool, instr) & INSTRFIXED) != 0 { pool[ix(instr + 3)].to_i32() } else { note }
+    if m.voices[n].instr != instr || m.voices[n].second != second {
+        m.voices[n].instr = instr
+        m.voices[n].second = second
+        let d = voice_data(m.voices[n])
+        let op = operator_reg(i)
+        let feedback = pool[ix(d + 6)].to_i32()
+        m.voices[n].carrier = load_operator(mut m, pool, op + 3, d + 7, true)
+        m.voices[n].modulator = load_operator(mut m, pool, op, d, (feedback & 1) != 0)
+        reg(mut m, 0xc0 + i, feedback | 0x30)
+    }
+    set_voice_volume(mut m, pool, i, volume)
+    m.voices[n].freq = 0
+    update_frequency(mut m, pool, i)
+}
+
+/// Free a voice for a new note: a second voice, else one on the highest channel.
+priv fn steal_voice(mut m: Music) {
+    let best: u64 = 0
+    for i in 0..m.used.len() {
+        let v = m.voices[ix(m.used[i])]
+        if v.second != 0 || v.chan >= m.voices[ix(m.used[best])].chan { best = i }
+    }
+    release_voice(mut m, best)
+}
+
+priv fn note_on(mut m: Music, pool: Vec<u8>, e: SongEvent) {
+    let instr = m.chans[ix(e.chan)].instr
+    let note = e.a
+    if e.chan == PERCUSSION {
+        if note < 35 || note > 81 { return }
+        instr = m.genmidi + (128 + note - 35) * INSTRSIZE
+        note = 60
+    }
+    if m.free.len() == 0 { steal_voice(mut m) }
+    voice_on(mut m, pool, e.chan, instr, 0, note, e.a, e.b)
+    if (rdu16(pool, instr) & INSTRDOUBLE) != 0 { voice_on(mut m, pool, e.chan, instr, 1, note, e.a, e.b) }
+}
+
+priv fn set_channel_volume(mut m: Music, pool: Vec<u8>, chan: i32, volume: i32, start: bool) {
+    m.chans[ix(chan)].base = volume
+    let v = imin(volume, m.level)
+    m.chans[ix(chan)].volume = if start { imin(v, m.startlevel) } else { v }
+    for i in 0..VOICES {
+        if m.voices[ix(i)].chan == chan { set_voice_volume(mut m, pool, i, m.voices[ix(i)].volume) }
+    }
+}
+
+priv fn bend(mut m: Music, pool: Vec<u8>, chan: i32, amount: i32) {
+    m.chans[ix(chan)].bend = amount
+    // Bent voices also go to the back of the list, as in the original driver.
+    let rest: Vec<i32> = []
+    let moved: Vec<i32> = []
+    for k in 0..m.used.len() {
+        let i = m.used[k]
+        if m.voices[ix(i)].chan == chan {
+            update_frequency(mut m, pool, i)
+            moved.push(i)
+        } else {
+            rest.push(i)
+        }
+    }
+    for i in moved { rest.push(i) }
+    m.used = rest
+}
+
+priv fn play_event(mut m: Music, pool: Vec<u8>, e: SongEvent) {
+    match e.kind {
+        EV_OFF => release_notes(mut m, e.chan, e.a)
+        EV_ON => if e.b == 0 { release_notes(mut m, e.chan, e.a) } else { note_on(mut m, pool, e) }
+        EV_BEND => bend(mut m, pool, e.chan, e.b - 64)
+        EV_PROGRAM => { m.chans[ix(e.chan)].instr = m.genmidi + e.a * INSTRSIZE }
+        _ => {
+            if e.a == 7 { set_channel_volume(mut m, pool, e.chan, e.b, true) }
+            if e.a == 0x7b { release_notes(mut m, e.chan, -1) }
+        }
+    }
+}
+
+priv fn start_song(mut m: Music) {
+    m.next = 0
+    m.clock = 0
+    m.startlevel = m.level
+    m.chans = [MidiChannel { instr: m.genmidi, volume: imin(m.level, 100) }; 16]
+}
+
+/// Fill `out` with the next chip samples of the song.
+pub fn music_render(mut m: Music, pool: Vec<u8>, mut out: Vec<i32>, count: i32) {
+    let level = m.volume * 8
+    if level != m.level && m.genmidi >= 0 {
+        m.level = level
+        for c in 0..16i32 { set_channel_volume(mut m, pool, c, if c == PERCUSSION { level } else { m.chans[ix(c)].base }, false) }
+    }
+    for _i in 0..count {
+        if m.current != 0 && !m.paused {
+            while m.next < m.events.len() && m.events[m.next].at * OPLRATE.to_u64() <= m.clock * 1000000 {
+                play_event(mut m, pool, m.events[m.next])
+                m.next += 1
+            }
+            m.clock += 1
+            // A looping song restarts 5 milliseconds after its end.
+            if m.looping && m.next >= m.events.len() && m.clock * 1000000 >= (m.events[m.events.len() - 1].at + 5000) * OPLRATE.to_u64() { start_song(mut m) }
+        }
+        out.push(opl_sample(mut m.chip))
+    }
+}
+
+pub fn stop_music(mut g: Game) {
+    while g.mus.used.len() > 0 { release_voice(mut g.mus, 0) }
+    g.mus.current = 0
+    g.mus.events = []
+    g.mus.next = 0
+}
+
+pub fn change_music(mut g: Game, song0: i32, looping: bool) {
+    // The WAD has a second version of the title music made for this chip.
+    let song = if song0 == MUS_INTRO && check_num(g.wad, "D_INTROA") >= 0 { MUS_INTROA } else { song0 }
+    if g.mus.current == song { return }
+    stop_music(mut g)
+    let n = check_num(g.wad, "D_${MUSNAMES[ix(song)]}")
+    if n < 0 || g.mus.genmidi < 0 { return }
+    let lump = g.wad.lumps[ix(n)]
+    if lump.size < 16 { return }
+    g.mus.events = if g.wad.pool[ix(lump.pos + 1)] == 'T' { load_midi(g.wad.pool, lump) } else { load_mus(g.wad.pool, lump) }
+    g.mus.current = song
+    g.mus.looping = looping
+    g.mus.paused = false
+    g.mus.level = g.mus.volume * 8
+    start_song(mut g.mus)
+}
+
+pub fn s_pause(mut g: Game) {
+    if g.mus.current == 0 || g.mus.paused { return }
+    g.mus.paused = true
+    for i in 0..VOICES {
+        let v = g.mus.voices[ix(i)]
+        if v.chan >= 0 && v.instr < g.mus.genmidi + 128 * INSTRSIZE { key_off(mut g.mus, i) }
+    }
+}
+
+pub fn s_resume(mut g: Game) { g.mus.paused = false }
